@@ -24,6 +24,9 @@ const files = await listFiles(assetsDir);
 const platforms = {};
 
 await addPlatform("linux-x86_64", (file) => file.endsWith(".AppImage"));
+// Installed packages look for their own format first and cannot use the AppImage.
+await addPlatform("linux-x86_64-deb", (file) => file.endsWith(".deb"));
+await addPlatform("linux-x86_64-rpm", (file) => file.endsWith(".rpm"));
 await addPlatform("windows-x86_64", (file) => file.endsWith(".exe"));
 
 const macTargetFile = files.find((file) => path.basename(file) === "updater-target-macos.txt");

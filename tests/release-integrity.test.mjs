@@ -78,6 +78,10 @@ test("updater manifest requires matching tag and signed assets", async () => {
   await mkdir(path.join(temp, "assets"));
   await writeFile(path.join(temp, "assets", "mdview.AppImage"), "bundle");
   await writeFile(path.join(temp, "assets", "mdview.AppImage.sig"), "signature\n");
+  for (const format of ["deb", "rpm"]) {
+    await writeFile(path.join(temp, "assets", `mdview.${format}`), "bundle");
+    await writeFile(path.join(temp, "assets", `mdview.${format}.sig`), `${format}-signature\n`);
+  }
   await writeFile(path.join(temp, "assets", "mdview.exe"), "bundle");
   await writeFile(path.join(temp, "assets", "mdview.exe.sig"), "windows-signature\n");
   await writeFile(path.join(temp, "assets", "mdview.app.tar.gz"), "bundle");
@@ -92,6 +96,12 @@ test("updater manifest requires matching tag and signed assets", async () => {
   const manifest = JSON.parse(await readFile(output, "utf8"));
   assert.equal(manifest.version, "1.2.4");
   assert.equal(manifest.platforms["linux-x86_64"].signature, "signature");
+  for (const format of ["deb", "rpm"]) {
+    assert.deepEqual(manifest.platforms[`linux-x86_64-${format}`], {
+      signature: `${format}-signature`,
+      url: `https://github.com/Zburgers/mdview/releases/download/v1.2.4/mdview.${format}`
+    });
+  }
   assert.equal(manifest.platforms["windows-x86_64"].signature, "windows-signature");
   assert.equal(manifest.platforms["darwin-aarch64"].signature, "mac-signature");
   assert.equal(
@@ -166,6 +176,16 @@ test("merged version branches validate and build before tagging protected main",
   const uses = [...workflow.matchAll(/^\s+- uses: ([^\s]+)(?:\s+#.*)?$/gm)].map((match) => match[1]);
   assert.ok(uses.length > 0);
   assert.ok(uses.every((action) => /@[0-9a-f]{40}$/.test(action)), `Unpinned actions: ${uses.filter((action) => !/@[0-9a-f]{40}$/.test(action)).join(", ")}`);
+});
+
+test("Linux packages ship update signatures and no foreign Wayland libraries", async () => {
+  const workflow = await readFile(path.join(root, ".github/workflows/release-build.yml"), "utf8");
+  for (const format of ["AppImage", "deb", "rpm"]) assert.ok(workflow.includes(`bundle/**/*.${format}.sig`), format);
+
+  const script = await readFile(path.join(root, "scripts/build-linux-bundles.sh"), "utf8");
+  const order = ["pnpm tauri build", "libwayland-{client,cursor,egl,server}.so*", '"$packer" --appdir', "pnpm tauri signer sign"];
+  const positions = order.map((step) => script.indexOf(step));
+  assert.ok(positions.every((position, index) => position > (positions[index - 1] ?? -1)), JSON.stringify(positions));
 });
 
 test("merging a newer version branch does not release an older one it contains", async () => {
