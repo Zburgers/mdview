@@ -1,0 +1,54 @@
+/*
+ * A light copy of the page, mounted only while printing. It is laid out rather
+ * than hidden with display: none, because fonts and icons load only when used.
+ */
+.print-page { position: absolute; z-index: -1; top: 0; left: 0; width: 44rem; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+
+@media print {
+  @page { margin: 1.6cm; }
+
+  .toolbar, .window-titlebar, .tab-strip, .status-stack, .app-statusbar, .source-scroll, .preview-scroll,
+  .outline-panel, .toast-region, .context-menu, .modal-backdrop, .code-toolbar, .diagram-viewer-controls,
+  .image-lightbox-backdrop, .diagram-viewer-backdrop, .front-matter:not([open]) {
+    display: none !important;
+  }
+
+  html, body, #root {
+    width: auto;
+    height: auto;
+    overflow: visible;
+    background: #ffffff;
+  }
+
+  .app-shell, .workspace, .workspace > .print-page {
+    position: static;
+    display: block;
+    visibility: visible;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    border: 0;
+    border-radius: 0 !important;
+    background: #ffffff;
+  }
+
+  .workspace .preview {
+    width: auto;
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+    font-size: 11pt;
+  }
+
+  /* Position markers would otherwise sit between a heading and its section. */
+  .markdown-body .source-anchor { display: none; }
+  .markdown-body :is(h1, h2, h3, h4, h5, h6) { break-after: avoid; break-inside: avoid; }
+  /* WebKit ignores break-after, so give each heading invisible room it cannot be parted from. */
+  .markdown-body :is(h1, h2, h3, h4)::after { display: block; height: 8rem; margin-bottom: -8rem; content: ""; }
+  .markdown-body :is(img, tr, .callout-title, .diagram-viewer, .print-group) { break-inside: avoid; }
+  .markdown-body .code-frame[data-wrap] pre, .markdown-body .code-frame pre { overflow: visible; white-space: pre-wrap !important; overflow-wrap: anywhere; }
+  .markdown-body :is(.table-scroll, .mermaid-host, .math-block, .code-frame) { overflow: visible; }
+  .markdown-body :is(.code-frame, .callout, mark, th, .mermaid-host, input) { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}

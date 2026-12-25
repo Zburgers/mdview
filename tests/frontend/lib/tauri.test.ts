@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkForUpdates, compareVersions, isValidVersion, resolveMarkdownImagePath, resolveMarkdownLinkTarget } from "../../../src/lib/tauri";
 
+async function installAvailable() {
+  const result = await checkForUpdates();
+  if (result.status !== "available") throw new Error("expected an available update");
+  return result.install();
+}
+
 const { checkMock, relaunchMock, getVersionMock, invokeMock } = vi.hoisted(() => ({
   checkMock: vi.fn(),
   relaunchMock: vi.fn(),
@@ -11,7 +17,6 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: getVersionMock }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkMock }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: relaunchMock }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({ WebviewWindow: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 describe("updater version safety", () => {
@@ -61,10 +66,15 @@ describe("updater version safety", () => {
     expect(downloadAndInstall).not.toHaveBeenCalled();
   });
 
-  it("installs and relaunches only for a newer version", async () => {
+  it("installs and relaunches a newer version only when asked", async () => {
     const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
     checkMock.mockResolvedValue({ version: "1.2.5", downloadAndInstall });
-    expect(await checkForUpdates()).toEqual({ status: "installed", version: "1.2.5" });
+    const result = await checkForUpdates();
+    expect(result).toMatchObject({ status: "available", version: "1.2.5" });
+    expect(downloadAndInstall).not.toHaveBeenCalled();
+    expect(relaunchMock).not.toHaveBeenCalled();
+
+    await installAvailable();
     expect(downloadAndInstall).toHaveBeenCalledOnce();
     expect(relaunchMock).toHaveBeenCalledOnce();
   });
@@ -78,7 +88,7 @@ describe("updater version safety", () => {
   it("reports install failure and does not relaunch", async () => {
     const downloadAndInstall = vi.fn().mockRejectedValue(new Error("network unavailable"));
     checkMock.mockResolvedValue({ version: "1.2.5", downloadAndInstall });
-    await expect(checkForUpdates()).rejects.toThrow("Could not install mdview 1.2.5: network unavailable");
+    await expect(installAvailable()).rejects.toThrow("Could not install mdview 1.2.5: network unavailable");
     expect(relaunchMock).not.toHaveBeenCalled();
   });
 
@@ -92,7 +102,7 @@ describe("updater version safety", () => {
     const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
     checkMock.mockResolvedValue({ version: "1.2.5", downloadAndInstall });
     relaunchMock.mockRejectedValue(new Error("restart denied"));
-    await expect(checkForUpdates()).rejects.toThrow("Update 1.2.5 installed, but mdview could not restart: restart denied");
+    await expect(installAvailable()).rejects.toThrow("Update 1.2.5 installed, but mdview could not restart: restart denied");
     expect(downloadAndInstall).toHaveBeenCalledOnce();
   });
 });

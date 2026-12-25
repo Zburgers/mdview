@@ -30,7 +30,7 @@ vi.mock("../../../src/lib/tauri", () => ({
   resolveMarkdownImagePath: resolveMarkdownImagePathMock,
 }));
 vi.mock("mermaid", () => ({ default: { initialize: mermaidInitializeMock, render: mermaidRenderMock, mermaidAPI: { getConfig: mermaidGetConfigMock } } }));
-vi.mock("../../../src/lib/highlight", () => ({ highlightText: highlightTextMock }));
+vi.mock("../../../src/lib/highlight", () => ({ highlightText: highlightTextMock, activateMatch: vi.fn() }));
 vi.mock("../../../src/lib/markdown", () => ({
   containsRemoteResourceReference: containsRemoteResourceReferenceMock,
   sanitizeMermaidSvg: sanitizeMermaidSvgMock

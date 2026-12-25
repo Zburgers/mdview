@@ -13,7 +13,9 @@ import {
   resolveMarkdownLinkTarget,
   saveMarkdownDialog,
   saveSettings,
-  startupOpenFile,
+  startupOpenFiles,
+  copyAttachment,
+  fileModifiedMs,
   writeMarkdownFile,
   writeAttachmentBytes
 } from "../../../src/lib/tauri";
@@ -33,6 +35,7 @@ const startResizeDraggingMock = vi.fn(() => Promise.resolve());
 const isMaximizedMock = vi.fn(() => Promise.resolve(false));
 const isFullscreenMock = vi.fn(() => Promise.resolve(false));
 const toggleMaximizeMock = vi.fn(() => Promise.resolve());
+const setTitleMock = vi.fn((_title: string) => Promise.resolve());
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((event: string, handler: (event: { payload: unknown }) => void) => {
@@ -40,6 +43,9 @@ vi.mock("@tauri-apps/api/event", () => ({
     return Promise.resolve(() => eventMocks.listeners.delete(event));
   })
 }));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), message: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: vi.fn(() => ({
@@ -51,6 +57,10 @@ vi.mock("@tauri-apps/api/window", () => ({
     isMaximized: isMaximizedMock,
     isFullscreen: isFullscreenMock,
     toggleMaximize: toggleMaximizeMock,
+    label: "main",
+    onResized: vi.fn(() => Promise.resolve(() => undefined)),
+    setTitle: setTitleMock,
+    setFullscreen: vi.fn(() => Promise.resolve()),
     onCloseRequested: onCloseRequestedMock
   }))
 }));
@@ -88,7 +98,9 @@ vi.mock("../../../src/lib/tauri", () => ({
   readMarkdownFile: vi.fn(),
   saveMarkdownDialog: vi.fn(),
   saveSettings: vi.fn(() => Promise.resolve()),
-  startupOpenFile: vi.fn(),
+  startupOpenFiles: vi.fn(),
+  copyAttachment: vi.fn(),
+  fileModifiedMs: vi.fn(() => Promise.resolve(null)),
   writeMarkdownFile: vi.fn(),
   pathsAlias: vi.fn(() => Promise.resolve(false)),
   resolveMarkdownLinkTarget: vi.fn(),
@@ -118,6 +130,8 @@ function makeOversizedFile(name: string, type: string) {
 
 describe("App desktop layout", () => {
   beforeEach(() => {
+    vi.mocked(checkForUpdates).mockClear();
+    vi.mocked(writeMarkdownFile).mockClear();
     renderMarkdownDocumentMock.mockReset();
     renderMarkdownDocumentMock.mockImplementation(async (markdown: string) => ({
       html: `<p>${markdown}</p>`, headings: [], resources: [], diagnostics: []
@@ -128,7 +142,9 @@ describe("App desktop layout", () => {
       syncScroll: false
     });
     vi.mocked(openMarkdownDialog).mockResolvedValue(null);
-    vi.mocked(startupOpenFile).mockResolvedValue(null);
+    vi.mocked(startupOpenFiles).mockResolvedValue([]);
+    vi.mocked(fileModifiedMs).mockReset();
+    vi.mocked(fileModifiedMs).mockResolvedValue(null);
     vi.mocked(readMarkdownFile).mockResolvedValue({
       path: "/tmp/example.md",
       contents: "# Example",
@@ -164,8 +180,8 @@ describe("App desktop layout", () => {
 
   it("renders once for Markdown and policy changes, not search, Outline, or theme changes", async () => {
     render(<App />);
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     await waitFor(() => expect(renderMarkdownDocumentMock).toHaveBeenCalled());
     const initialCalls = renderMarkdownDocumentMock.mock.calls.length;
 
@@ -173,16 +189,17 @@ describe("App desktop layout", () => {
     await waitFor(() => expect(renderMarkdownDocumentMock).toHaveBeenCalledTimes(initialCalls + 1));
     const afterMarkdown = renderMarkdownDocumentMock.mock.calls.length;
     fireEvent.change(screen.getByPlaceholderText("Search document"), { target: { value: "heading" } });
-    fireEvent.click(screen.getByTitle("Toggle document outline"));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle document outline" }));
     expect(await screen.findByRole("complementary", { name: "Document outline" })).toBeInTheDocument();
-    fireEvent.click(screen.getByTitle("Select Theme"));
-    fireEvent.click(screen.getByRole("button", { name: "Graphite" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select Theme" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Graphite" }));
 
     await waitFor(() => expect(screen.getByPlaceholderText("Search document")).toHaveValue("heading"));
     expect(renderMarkdownDocumentMock).toHaveBeenCalledTimes(afterMarkdown);
 
-    fireEvent.click(screen.getByTitle("Settings and app info, mdview 1.2.4"));
-    fireEvent.click(screen.getByRole("button", { name: /Remote Images/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Privacy" }));
+    fireEvent.click(screen.getByRole("switch", { name: /Remote Images/ }));
     await waitFor(() => expect(renderMarkdownDocumentMock).toHaveBeenCalledTimes(afterMarkdown + 1));
     expect(renderMarkdownDocumentMock).toHaveBeenLastCalledWith("# First heading", { allowRemoteImages: true });
   });
@@ -197,7 +214,7 @@ describe("App desktop layout", () => {
     vi.mocked(resolveMarkdownLinkTarget).mockResolvedValue("/tmp/guide.md");
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open test local link" }));
 
     await waitFor(() => expect(resolveMarkdownLinkTarget).toHaveBeenCalledWith("/tmp/docs/current.md", "../guide.md"));
@@ -227,6 +244,7 @@ describe("App desktop layout", () => {
 
   it("keeps the toolbar outside the scrollable markdown workspace", async () => {
     const { container } = render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
 
     await waitFor(() => {
       expect(container.querySelector(".workspace.mode-split")).toBeInTheDocument();
@@ -254,11 +272,11 @@ describe("App desktop layout", () => {
   it("shows file identity in the integrated titlebar", async () => {
     render(<App />);
 
-    expect(await screen.findByText("mdview")).toBeInTheDocument();
-    expect(screen.getByTestId("window-file-title")).toHaveTextContent("Untitled");
+    expect(await screen.findByTestId("window-file-title")).toHaveTextContent("mdview");
+    expect(screen.getByRole("tab", { name: "Home" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTitle("New Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# Draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# Draft" } });
 
     expect(screen.getByTestId("window-file-title")).toHaveTextContent("Untitled *");
   });
@@ -266,12 +284,14 @@ describe("App desktop layout", () => {
   it("routes custom titlebar window controls through Tauri window APIs", async () => {
     render(<App />);
 
-    await screen.findByRole("heading", { name: "Open Markdown File" });
+    await screen.findByRole("heading", { name: "mdview" });
 
-    fireEvent.pointerDown(screen.getByTestId("window-drag-region"));
-    fireEvent.click(screen.getByTitle("Minimize Window"));
-    fireEvent.click(screen.getByTitle("Maximize or Restore Window"));
-    fireEvent.click(screen.getByTitle("Close Window"));
+    const dragRegion = screen.getByTestId("window-drag-region");
+    fireEvent.pointerDown(dragRegion, { button: 0, clientX: 100, clientY: 10 });
+    fireEvent.pointerMove(dragRegion, { buttons: 1, clientX: 120, clientY: 10 });
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Maximize Window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close Window" }));
 
     expect(startDraggingMock).toHaveBeenCalledTimes(1);
     expect(minimizeMock).toHaveBeenCalledTimes(1);
@@ -280,32 +300,21 @@ describe("App desktop layout", () => {
     expect(destroyMock).not.toHaveBeenCalled();
   });
 
-  it("uses manual titlebar dragging and native maximize on double click", async () => {
+  it("lets a double click maximize instead of handing every press to the window manager", async () => {
     render(<App />);
     const dragRegion = await screen.findByTestId("window-drag-region");
 
-    fireEvent.pointerDown(dragRegion, { button: 2 });
-    fireEvent.pointerDown(dragRegion, { button: 0, detail: 2 });
+    fireEvent.pointerDown(dragRegion, { button: 2, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(dragRegion, { buttons: 2, clientX: 40, clientY: 0 });
+    for (let press = 0; press < 2; press += 1) {
+      fireEvent.pointerDown(dragRegion, { button: 0, clientX: 50, clientY: 10 });
+      fireEvent.pointerMove(dragRegion, { buttons: 1, clientX: 52, clientY: 10 });
+      fireEvent.pointerUp(dragRegion, { button: 0 });
+    }
     fireEvent.doubleClick(dragRegion);
 
     expect(startDraggingMock).not.toHaveBeenCalled();
     expect(toggleMaximizeMock).toHaveBeenCalledTimes(1);
-    expect(dragRegion).not.toHaveAttribute("data-tauri-drag-region");
-  });
-
-  it("starts native resize from every edge and corner", async () => {
-    render(<App />);
-    const handles = document.querySelectorAll<HTMLElement>("[data-resize-direction]");
-    expect(handles).toHaveLength(8);
-
-    for (const handle of handles) {
-      fireEvent.pointerDown(handle, { button: 0 });
-    }
-
-    await waitFor(() => expect(startResizeDraggingMock).toHaveBeenCalledTimes(8));
-    expect([...handles].map((handle) => handle.dataset.resizeDirection)).toEqual([
-      "North", "South", "East", "West", "NorthEast", "NorthWest", "SouthEast", "SouthWest"
-    ]);
   });
 
   it.each(["reader", "split", "source"] as const)(
@@ -319,18 +328,18 @@ describe("App desktop layout", () => {
 
       render(<App />);
 
-      expect(await screen.findByRole("heading", { name: "Open Markdown File" })).toBeInTheDocument();
-      expect(screen.getByText("Drag and drop a Markdown file here.")).toBeInTheDocument();
-      expect(screen.queryByPlaceholderText("Markdown source")).not.toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "mdview" })).toBeInTheDocument();
+      expect(screen.getByText("Open a Markdown file or drag one into the window.")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Markdown source")).not.toBeInTheDocument();
     }
   );
 
   it("creates an empty source draft that stays editable when empty", async () => {
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
 
-    const sourcePane = await screen.findByPlaceholderText("Markdown source");
+    const sourcePane = await screen.findByLabelText("Markdown source");
     expect(sourcePane).toHaveValue("");
 
     fireEvent.change(sourcePane, { target: { value: "# Draft" } });
@@ -338,15 +347,36 @@ describe("App desktop layout", () => {
 
     fireEvent.change(sourcePane, { target: { value: "" } });
     expect(sourcePane).toHaveValue("");
-    expect(screen.queryByRole("heading", { name: "Open Markdown File" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "mdview" })).not.toBeInTheDocument();
+  });
+
+  it("prints a light copy of the rendered page from Source view, every time it is asked", async () => {
+    const print = vi.fn();
+    Object.defineProperty(window, "print", { configurable: true, value: print });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# On paper" } });
+    expect(document.querySelector(".print-page")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Print or Export PDF" }));
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    const page = document.querySelector<HTMLElement>(".print-page");
+    expect(page?.dataset.theme).toBe("light");
+    expect(page).toHaveTextContent("# On paper");
+
+    fireEvent(window, new Event("afterprint"));
+    await waitFor(() => expect(document.querySelector(".print-page")).toBeNull());
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(2));
   });
 
   it("toggles ordered-list tasks in the source", async () => {
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
-    fireEvent.click(screen.getByTitle("Split"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    const source = await screen.findByLabelText("Markdown source");
     fireEvent.change(source, { target: { value: "1. [ ] ordered task" } });
     fireEvent.click(await screen.findByRole("button", { name: "Toggle test task" }));
 
@@ -355,7 +385,7 @@ describe("App desktop layout", () => {
   });
 
   it("opens the startup file supplied by the desktop file association", async () => {
-    vi.mocked(startupOpenFile).mockResolvedValue("/home/naki/notes/launch.md");
+    vi.mocked(startupOpenFiles).mockResolvedValue(["/home/naki/notes/launch.md"]);
     vi.mocked(readMarkdownFile).mockResolvedValue({
       path: "/home/naki/notes/launch.md",
       contents: "# Opened from Files",
@@ -372,17 +402,17 @@ describe("App desktop layout", () => {
   it("opens a later native open event in another tab when the current file is dirty", async () => {
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# Draft" } });
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# Draft" } });
 
     vi.mocked(readMarkdownFile).mockResolvedValue({
       path: "/home/naki/notes/later.md",
       contents: "# Later",
       lossy: false
     });
-    eventMocks.listeners.get("cli-open-file")?.({ payload: "/home/naki/notes/later.md" });
+    eventMocks.listeners.get("cli-open-files")?.({ payload: ["/home/naki/notes/later.md"] });
 
-    expect(await screen.findByPlaceholderText("Markdown source")).toHaveValue("# Later");
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Later"));
     expect(screen.getByRole("tab", { name: "Untitled unsaved" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "later.md" })).toHaveAttribute("aria-selected", "true");
   });
@@ -397,16 +427,16 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# Draft" } });
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# Draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
 
-    expect(await screen.findByPlaceholderText("Markdown source")).toHaveValue("# Second");
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Second"));
     expect(screen.getByRole("tab", { name: "Untitled unsaved" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "second.md" })).toHaveAttribute("aria-selected", "true");
 
     fireEvent.click(screen.getByRole("tab", { name: "Untitled unsaved" }));
-    expect(await screen.findByPlaceholderText("Markdown source")).toHaveValue("# Draft");
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Draft"));
   });
 
   it("warns before unload when a background tab has unsaved changes", async () => {
@@ -415,12 +445,12 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "first.md" });
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "second.md" });
     fireEvent.click(screen.getByRole("tab", { name: "first.md" }));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# First edits" } });
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# First edits" } });
     fireEvent.click(screen.getByRole("tab", { name: "second.md" }));
 
     const event = new Event("beforeunload", { cancelable: true });
@@ -429,23 +459,19 @@ describe("App desktop layout", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
-  it("tries wikilink path guesses in order until one opens", async () => {
+  it("reports a missing wikilink instead of guessing from the launch directory", async () => {
     vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/current.md");
     vi.mocked(readMarkdownFile).mockImplementation(async (path) => {
-      if (path === "/tmp/Target.md") throw new Error("Could not read file: No such file or directory (os error 2)");
-      return { path, contents: path === "/tmp/current.md" ? "[[Target]]" : "# Found target", lossy: false };
+      if (path !== "/tmp/current.md") throw "Could not read file: No such file or directory (os error 2)";
+      return { path, contents: "[[Target]]", lossy: false };
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open test wikilink" }));
 
-    await waitFor(() => expect(screen.getByPlaceholderText("Markdown source")).toHaveValue("# Found target"));
-    expect(vi.mocked(readMarkdownFile).mock.calls.map(([path]) => path)).toEqual([
-      "/tmp/current.md",
-      "/tmp/Target.md",
-      "Target.md"
-    ]);
+    expect(await screen.findByText("Linked note not found: Target")).toBeInTheDocument();
+    expect(vi.mocked(readMarkdownFile).mock.calls.map(([path]) => path)).toEqual(["/tmp/current.md", "/tmp/Target.md"]);
   });
 
   it("prefers a sibling wikilink target over a recent file with the same basename", async () => {
@@ -456,10 +482,10 @@ describe("App desktop layout", () => {
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open test wikilink" }));
 
-    await waitFor(() => expect(screen.getByPlaceholderText("Markdown source")).toHaveValue("# Local target"));
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Local target"));
     expect(vi.mocked(readMarkdownFile).mock.calls.map(([path]) => path)).toEqual([
       "/tmp/current.md",
       "/tmp/Target.md"
@@ -475,10 +501,10 @@ describe("App desktop layout", () => {
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open test wikilink" }));
 
-    await waitFor(() => expect(screen.getByPlaceholderText("Markdown source")).toHaveValue("# Recent target"));
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Recent target"));
     expect(vi.mocked(readMarkdownFile).mock.calls.map(([path]) => path)).toEqual([
       "/tmp/current.md",
       "/tmp/Target.md",
@@ -499,7 +525,7 @@ describe("App desktop layout", () => {
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open test wikilink" }));
 
     expect(await screen.findByText("Linked note is ambiguous: Target")).toBeInTheDocument();
@@ -517,7 +543,7 @@ describe("App desktop layout", () => {
     });
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open test wikilink" }));
 
     expect(await screen.findByText("Permission denied")).toBeInTheDocument();
@@ -535,14 +561,14 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     fireEvent.change(source, { target: { value: "# My edits" } });
     const readCount = vi.mocked(readMarkdownFile).mock.calls.length;
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
 
     await waitFor(() => expect(vi.mocked(readMarkdownFile).mock.calls.length).toBe(readCount));
-    expect(await screen.findByPlaceholderText("Markdown source")).toHaveValue("# My edits");
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# My edits"));
     expect(screen.getAllByRole("tab", { name: "example.md unsaved" })).toHaveLength(1);
   });
 
@@ -559,15 +585,15 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     fireEvent.change(source, { target: { value: "# My edits" } });
     const readCount = vi.mocked(readMarkdownFile).mock.calls.length;
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
 
     await waitFor(() => expect(pathsAlias).toHaveBeenCalledWith("/tmp/aliases/example.md", ["/tmp/example.md"]));
     expect(vi.mocked(readMarkdownFile)).toHaveBeenCalledTimes(readCount);
-    expect(await screen.findByPlaceholderText("Markdown source")).toHaveValue("# My edits");
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# My edits"));
     expect(screen.getAllByRole("tab", { name: "example.md unsaved" })).toHaveLength(1);
   });
 
@@ -585,12 +611,12 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "first.md" });
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "second.md" });
     fireEvent.click(screen.getByRole("tab", { name: "first.md" }));
-    fireEvent.click(screen.getByTitle("Save As"));
+    fireEvent.click(screen.getByRole("button", { name: "Save As" }));
 
     await waitFor(() => expect(saveMarkdownDialog).toHaveBeenCalled());
     expect(await screen.findByText(/already open in another tab/i)).toBeInTheDocument();
@@ -603,12 +629,12 @@ describe("App desktop layout", () => {
     vi.mocked(saveMarkdownDialog).mockResolvedValue("/tmp/other-name");
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "first.md" });
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "second.md" });
     fireEvent.click(screen.getByRole("tab", { name: "first.md" }));
-    fireEvent.click(screen.getByTitle("Save As"));
+    fireEvent.click(screen.getByRole("button", { name: "Save As" }));
 
     await waitFor(() => expect(pathsAlias).toHaveBeenCalledWith("/tmp/other-name.md", ["/tmp/second.md"]));
   });
@@ -618,8 +644,8 @@ describe("App desktop layout", () => {
     vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "# Example", lossy: false });
     vi.mocked(writeAttachmentBytes).mockResolvedValue("/tmp/assets/pasted.png");
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     const image = new File([new Uint8Array([1, 2, 3])], "pasted.png", { type: "image/png" });
 
     fireEvent.paste(source, { clipboardData: { files: [image] } });
@@ -635,8 +661,8 @@ describe("App desktop layout", () => {
     vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
     vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "# Example", lossy: false });
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     const { file, arrayBuffer } = makeOversizedFile("large.png", "image/png");
 
     fireEvent.paste(source, { clipboardData: { files: [file] } });
@@ -651,8 +677,8 @@ describe("App desktop layout", () => {
     vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "# Example", lossy: false });
     vi.mocked(writeAttachmentBytes).mockResolvedValue("/tmp/assets/report.pdf");
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     const file = new File([new Uint8Array([4, 5, 6])], "report.pdf", { type: "application/pdf" });
 
     fireEvent.drop(source, { dataTransfer: { files: [file] } });
@@ -668,8 +694,8 @@ describe("App desktop layout", () => {
     vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
     vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "# Example", lossy: false });
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     const { file, arrayBuffer } = makeOversizedFile("large.png", "image/png");
 
     fireEvent.drop(source, { dataTransfer: { files: [file] } });
@@ -695,16 +721,16 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    const source = await screen.findByPlaceholderText("Markdown source");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
     fireEvent.change(source, { target: { value: "# Saved snapshot" } });
-    fireEvent.click(screen.getByTitle("Save"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     fireEvent.change(source, { target: { value: "# Newer edits" } });
     finishWrite("/tmp/example.md");
 
     await screen.findByText(/Saved/);
     expect(screen.getByRole("tab", { name: "example.md unsaved" })).toBeInTheDocument();
-    expect(await screen.findByPlaceholderText("Markdown source")).toHaveValue("# Newer edits");
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Newer edits"));
   });
 
   it("saves the inactive dirty tab before closing that tab", async () => {
@@ -719,12 +745,12 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "first.md" });
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
     await screen.findByRole("tab", { name: "second.md" });
     fireEvent.click(screen.getByRole("tab", { name: "first.md" }));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), {
+    fireEvent.change(await screen.findByLabelText("Markdown source"), {
       target: { value: "# Edited first" }
     });
     await screen.findByRole("tab", { name: "first.md unsaved" });
@@ -741,6 +767,134 @@ describe("App desktop layout", () => {
     expect(screen.getByRole("tab", { name: "second.md" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("reloads a clean file that another program changed", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(readMarkdownFile)
+      .mockResolvedValueOnce({ path: "/tmp/example.md", contents: "# One", lossy: false, modifiedMs: 1 })
+      .mockResolvedValueOnce({ path: "/tmp/example.md", contents: "# Two", lossy: false, modifiedMs: 2 });
+    vi.mocked(fileModifiedMs).mockResolvedValue(2);
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# One"));
+    fireEvent.focus(window);
+
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# Two"));
+    expect(screen.getByRole("tab", { name: "example.md" })).toBeInTheDocument();
+  });
+
+  it("keeps unsaved edits and asks before replacing a newer file on disk", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "# One", lossy: false, modifiedMs: 1 });
+    vi.mocked(fileModifiedMs).mockResolvedValue(1);
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# Mine" } });
+    vi.mocked(fileModifiedMs).mockResolvedValue(2);
+    fireEvent.focus(window);
+    expect(await screen.findByText(/Another program changed example\.md/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Markdown source")).toHaveValue("# Mine");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "File changed on disk" });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(writeMarkdownFile).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }));
+    await waitFor(() => expect(writeMarkdownFile).toHaveBeenCalledWith("/tmp/example.md", "# Mine"));
+  });
+
+  it("restores Windows line endings on save and clears the unsaved mark when edits are undone", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "# One\r\n\r\ntext\r\n", lossy: false });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const source = await screen.findByLabelText("Markdown source");
+    fireEvent.change(source, { target: { value: "# Two\n\ntext\n" } });
+    expect(screen.getByRole("tab", { name: "example.md unsaved" })).toBeInTheDocument();
+    fireEvent.change(source, { target: { value: "# One\n\ntext\n" } });
+    expect(screen.getByRole("tab", { name: "example.md" })).toBeInTheDocument();
+
+    fireEvent.change(source, { target: { value: "# Two\n\ntext\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writeMarkdownFile).toHaveBeenCalledWith("/tmp/example.md", "# Two\r\n\r\ntext\r\n"));
+  });
+
+  it("opens every file it is asked to open, in order", async () => {
+    vi.mocked(startupOpenFiles).mockResolvedValue(["/notes/a.md", "/notes/b.md", "/notes/c.md"]);
+    vi.mocked(readMarkdownFile).mockImplementation(async (path) => ({ path, contents: path, lossy: false }));
+
+    render(<App />);
+    await screen.findByRole("tab", { name: "c.md" });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["a.md", "b.md", "c.md"]);
+  });
+
+  it("shows the native reason for a failure and drops a recent file that is gone", async () => {
+    vi.mocked(loadSettings).mockResolvedValue({ ...defaultSettings, recentFiles: ["/notes/gone.md", "/notes/locked.md"] });
+    vi.mocked(readMarkdownFile).mockImplementation(async (path) => {
+      // Tauri rejects with plain strings, not Error objects.
+      throw path.includes("gone") ? "Could not read file: No such file or directory (os error 2)" : "Could not read file: Permission denied (os error 13)";
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /locked\.md/ }));
+    expect(await screen.findByText("Could not read file: Permission denied (os error 13)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /gone\.md/ }));
+    expect(await screen.findByText("gone.md is no longer at that location.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /gone\.md/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /locked\.md/ })).toBeInTheDocument();
+  });
+
+  it("creates a new file beside unsaved work without asking to save it", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "draft" } });
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("tab", { name: "Untitled unsaved" }));
+    expect(screen.getByLabelText("Markdown source")).toHaveValue("draft");
+  });
+
+  it("runs commands from the menu bar with the keyboard", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.keyDown(window, { key: "F10" });
+    const file = screen.getByRole("menu", { name: "File" });
+    expect(within(file).getByRole("menuitem", { name: /New File/ })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    const view = screen.getByRole("menu", { name: "View" });
+    fireEvent.keyDown(document.activeElement!, { key: "s" });
+    expect(within(view).getByRole("menuitemradio", { name: /Split/ })).toHaveFocus();
+    fireEvent.click(document.activeElement!);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Split" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("does not install an update while files are unsaved", async () => {
+    const install = vi.fn(() => Promise.resolve());
+    vi.mocked(checkForUpdates).mockResolvedValue({ status: "available", version: "9.9.9", install });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install and restart" }));
+
+    expect(await screen.findByText(/Save or close your unsaved files first/)).toBeInTheDocument();
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it("checks for updates from settings and reports the current version", async () => {
     vi.mocked(checkForUpdates).mockResolvedValue({
       status: "current",
@@ -749,7 +903,8 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Settings and app info, mdview 1.2.4"));
+    fireEvent.click(await screen.findByRole("button", { name: "Preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
 
     expect(checkForUpdates).toHaveBeenCalledTimes(1);
@@ -766,14 +921,15 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
     const tab = await screen.findByRole("tab", { name: "example.md" });
 
-    fireEvent.dragStart(tab, { clientY: 100 });
-    fireEvent.dragEnd(tab, { clientY: 20 });
+    fireEvent.pointerDown(tab, { button: 0, clientX: 40, clientY: 20 });
+    fireEvent.pointerMove(window, { clientX: 44, clientY: 120 });
+    fireEvent.pointerUp(window, { clientX: 44, clientY: 120 });
 
     expect(openMarkdownWindow).toHaveBeenCalledWith("/tmp/example.md");
-    expect(await screen.findByRole("tab", { name: "Untitled" })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Home" })).toBeInTheDocument();
   });
 
   it("lets the native window close when there are no unsaved changes", async () => {
@@ -785,7 +941,7 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    await screen.findByRole("heading", { name: "Open Markdown File" });
+    await screen.findByRole("heading", { name: "mdview" });
 
     const preventDefault = vi.fn();
     await closeHandler?.({ preventDefault });
@@ -806,10 +962,11 @@ describe("App desktop layout", () => {
     vi.mocked(writeMarkdownFile).mockImplementation(async (path) => path);
 
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Open Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# First edits" } });
-    fireEvent.click(screen.getByTitle("Open Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# Second edits" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# First edits" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open Markdown File" }));
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# /tmp/second.md"));
+    fireEvent.change(screen.getByLabelText("Markdown source"), { target: { value: "# Second edits" } });
     expect(await screen.findByRole("tab", { name: "second.md unsaved" })).toBeInTheDocument();
 
     const preventDefault = vi.fn();
@@ -832,8 +989,8 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# Draft" } });
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# Draft" } });
 
     const preventDefault = vi.fn();
     await closeHandler?.({ preventDefault });
@@ -856,8 +1013,8 @@ describe("App desktop layout", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByTitle("New Markdown File"));
-    fireEvent.change(await screen.findByPlaceholderText("Markdown source"), { target: { value: "# Draft" } });
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "# Draft" } });
 
     const preventDefault = vi.fn();
     await closeHandler?.({ preventDefault });

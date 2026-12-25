@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), message: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path }));
 vi.mock("../../../src/lib/tauri", () => ({ resolveMarkdownImagePath: vi.fn() }));
-vi.mock("../../../src/lib/highlight", () => ({ highlightText: vi.fn() }));
+vi.mock("../../../src/lib/highlight", () => ({ highlightText: vi.fn(), activateMatch: vi.fn() }));
 vi.mock("../../../src/lib/markdown", () => ({
   containsRemoteResourceReference: (source: string) => /https?:\/\//i.test(source),
   sanitizeMermaidSvg: sanitize
@@ -52,7 +52,8 @@ describe("Preview Mermaid enhancement", () => {
       startOnLoad: false,
       htmlLabels: false,
       secure: [...secureDefaults, "htmlLabels"],
-      theme: "default"
+      theme: "base",
+      themeVariables: expect.objectContaining({ darkMode: false })
     }));
     expect(sanitize).toHaveBeenCalledWith('<svg><script>alert(1)</script><text>safe</text></svg>', { allowRemoteImages: false });
 
@@ -63,7 +64,25 @@ describe("Preview Mermaid enhancement", () => {
 
     view.rerender(<Preview renderState={result} filePath={null} theme="dark" searchQuery="changed" />);
     await waitFor(() => expect(renderMermaid).toHaveBeenCalledTimes(2));
-    expect(initialize).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "dark", securityLevel: "strict", htmlLabels: false }));
+    expect(initialize).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "base", securityLevel: "strict", htmlLabels: false }));
+  });
+
+  it("keeps diagrams on screen when returning to a theme that was already drawn", async () => {
+    renderMermaid.mockImplementation(async (id: string) => ({ svg: `<svg data-id="${id}"><text>diagram</text></svg>` }));
+    const result = ready('<pre><code class="language-mermaid">flowchart LR\nReturn --&gt; Theme</code></pre>');
+    const view = render(<Preview renderState={result} filePath={null} theme="paper" searchQuery="" />);
+    await waitFor(() => expect(renderMermaid).toHaveBeenCalledTimes(1));
+
+    view.rerender(<Preview renderState={result} filePath={null} theme="nordic" searchQuery="" />);
+    expect(view.container.querySelector(".diagram-viewer-content svg")).toBeInTheDocument();
+    await waitFor(() => expect(renderMermaid).toHaveBeenCalledTimes(2));
+
+    view.rerender(<Preview renderState={result} filePath={null} theme="paper" searchQuery="" />);
+    expect(view.container.querySelector(".diagram-viewer-content svg")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(view.container.querySelectorAll(".diagram-viewer-content svg")).toHaveLength(1);
+    expect(view.container.querySelector(".mermaid-host")).toHaveAttribute("data-mermaid-state", "ready");
+    expect(renderMermaid).toHaveBeenCalledTimes(2);
   });
 
   it("blocks remote-resource diagrams and confines syntax failures to their blocks", async () => {

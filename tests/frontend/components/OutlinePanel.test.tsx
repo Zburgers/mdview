@@ -11,33 +11,35 @@ const headings: HeadingEntry[] = [
 afterEach(cleanup);
 
 describe("OutlinePanel", () => {
-  it("starts collapsed and toggles to renderer headings with level indentation", () => {
-    render(<OutlinePanel headings={headings} onNavigate={vi.fn()} />);
-
-    expect(screen.queryByRole("complementary", { name: "Document outline" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Show outline" }));
-
+  it("indents headings from the document's own top level", () => {
+    render(<OutlinePanel headings={headings} onClose={vi.fn()} onNavigate={vi.fn()} />);
     expect(screen.getByRole("complementary", { name: "Document outline" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Details" })).toHaveStyle({ paddingInlineStart: "2rem" });
+    expect(screen.getByRole("button", { name: "Introduction" })).toHaveStyle({ paddingInlineStart: "0.75rem" });
+    expect(screen.getByRole("button", { name: "Details" })).toHaveStyle({ paddingInlineStart: "2.5rem" });
+
+    cleanup();
+    render(<OutlinePanel headings={[headings[1]]} onClose={vi.fn()} onNavigate={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Details" })).toHaveStyle({ paddingInlineStart: "0.75rem" });
   });
 
   it("shows an empty state and reports heading navigation", () => {
     const onNavigate = vi.fn();
-    render(<OutlinePanel headings={headings} activeHeadingId="details" onNavigate={onNavigate} open />);
+    render(<OutlinePanel headings={headings} activeHeadingId="details" onClose={vi.fn()} onNavigate={onNavigate} />);
 
     expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-current", "location");
     fireEvent.click(screen.getByRole("button", { name: "Introduction" }));
     expect(onNavigate).toHaveBeenCalledWith("intro");
 
-    const empty = render(<OutlinePanel headings={[]} onNavigate={vi.fn()} open />);
+    const empty = render(<OutlinePanel headings={[]} onClose={vi.fn()} onNavigate={vi.fn()} />);
     expect(empty.getByText("No headings in this document.")).toBeInTheDocument();
   });
 
-  it("closes an overlay on Escape and reports the visibility change", () => {
-    const onOpenChange = vi.fn();
-    render(<OutlinePanel headings={headings} onNavigate={vi.fn()} open overlay onOpenChange={onOpenChange} />);
+  it("closes an overlay on Escape and after navigating", () => {
+    const onClose = vi.fn();
+    render(<OutlinePanel headings={headings} onClose={onClose} onNavigate={vi.fn()} overlay />);
 
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole("button", { name: "Introduction" }));
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { mapScroll, scrollPoints, type ScrollPoint } from "./scrollSync";
 
 export function useScrollSync(
-  sourceRef: RefObject<HTMLTextAreaElement | null>,
+  sourceRef: RefObject<HTMLElement | null>,
   previewRef: RefObject<HTMLDivElement | null>,
   enabled: boolean,
   renderKey: string | null
@@ -15,8 +15,7 @@ export function useScrollSync(
     cache.current = null;
     lastTop.current = { source: sourceRef.current?.scrollTop ?? 0, preview: previewRef.current?.scrollTop ?? 0 };
     if (!enabled || !sourceRef.current || !previewRef.current) return;
-    lastOrigin.current = "source";
-    let frame = requestAnimationFrame(() => sync("source", true));
+    let frame = requestAnimationFrame(() => sync(lastOrigin.current, true));
     if (typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(frame);
     const observer = new ResizeObserver(() => {
       cache.current = null;
@@ -49,15 +48,13 @@ export function useScrollSync(
     if (sourceMax <= 0 || previewMax <= 0) return;
     const dimensions = [sourceMax, previewMax, source.clientWidth, preview.clientWidth].join(":");
     if (!cache.current || cache.current.dimensions !== dimensions) {
-      const style = getComputedStyle(source);
-      const lineHeight = Number.parseFloat(style.lineHeight);
-      const padding = Number.parseFloat(style.paddingTop) || 0;
-      if (!Number.isFinite(lineHeight) || lineHeight <= 0) return;
+      const lineTop = lineTops(source);
+      if (!lineTop) return;
       const previewTop = preview.getBoundingClientRect().top + preview.clientTop;
       const anchors = Array.from(preview.querySelectorAll<HTMLElement>(".source-anchor[data-source-line], .source-block[data-source-line]"))
         .filter((marker) => !marker.nextElementSibling?.matches(".source-anchor[data-source-line]"))
         .map((marker) => ({
-          source: padding + Number(marker.dataset.sourceLine) * lineHeight,
+          source: lineTop(Number(marker.dataset.sourceLine)),
           preview: (marker.classList.contains("source-block") ? marker : marker.nextElementSibling ?? marker)
             .getBoundingClientRect().top - previewTop + preview.scrollTop
         }));
@@ -68,4 +65,15 @@ export function useScrollSync(
   }
 
   return { onSourceScroll: () => sync("source"), onPreviewScroll: () => sync("preview") };
+}
+
+/** Wrapped lines differ in height, so use the editor's real line elements when it has them. */
+function lineTops(source: HTMLElement): ((line: number) => number) | null {
+  const lines = source.querySelectorAll<HTMLElement>(".ln");
+  if (lines.length > 0) return (line) => lines[Math.min(line, lines.length - 1)].offsetTop;
+  const style = getComputedStyle(source);
+  const lineHeight = Number.parseFloat(style.lineHeight);
+  const padding = Number.parseFloat(style.paddingTop) || 0;
+  if (!Number.isFinite(lineHeight) || lineHeight <= 0) return null;
+  return (line) => padding + line * lineHeight;
 }

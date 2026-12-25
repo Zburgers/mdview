@@ -1,10 +1,10 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import type { AppSettings, ReadFileResponse, UpdateCheckResult } from "../types";
+import { errorMessage } from "./errors";
 
 const markdownFilters = [
   {
@@ -73,31 +73,22 @@ export async function getNativeAppVersion(): Promise<string> {
   return version;
 }
 
-export function startupOpenFile(): Promise<string | null> {
-  return invoke("startup_open_file");
+export function startupOpenFiles(): Promise<string[]> {
+  return invoke("startup_open_files");
 }
 
 export function copyAttachment(src: string, markdownPath: string, dest: string): Promise<string> {
   return invoke("copy_attachment", { src, markdownPath, dest });
 }
 
+/** Opens a second window with the same native frame as the first. */
 export function openMarkdownWindow(path: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const label = `mdview-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const window = new WebviewWindow(label, {
-      url: `/?file=${encodeURIComponent(path)}`,
-      title: "mdview",
-      width: 1180,
-      height: 760,
-      minWidth: 720,
-      minHeight: 520,
-      dragDropEnabled: true,
-      decorations: false
-    });
+  return invoke("open_document_window", { path });
+}
 
-    void window.once("tauri://created", () => resolve());
-    void window.once("tauri://error", (event) => reject(event.payload));
-  });
+/** Milliseconds since the Unix epoch, or null when the file cannot be inspected. */
+export function fileModifiedMs(path: string): Promise<number | null> {
+  return invoke("file_modified_ms", { path });
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
@@ -105,8 +96,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   try {
     update = await check();
   } catch (cause: unknown) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(`Could not check for updates: ${detail}`);
+    throw new Error(`Could not check for updates: ${errorMessage(cause, "unknown error")}`);
   }
   const currentVersion = await getNativeAppVersion();
 
@@ -122,21 +112,23 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
     return { status: "current", currentVersion };
   }
 
-  try {
-    await update.downloadAndInstall();
-  } catch (cause: unknown) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(`Could not install mdview ${update.version}: ${detail}`);
-  }
-
-  try {
-    await relaunch();
-  } catch (cause: unknown) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    throw new Error(`Update ${update.version} installed, but mdview could not restart: ${detail}`);
-  }
-
-  return { status: "installed", version: update.version };
+  const available = update;
+  return {
+    status: "available",
+    version: available.version,
+    install: async () => {
+      try {
+        await available.downloadAndInstall();
+      } catch (cause: unknown) {
+        throw new Error(`Could not install mdview ${available.version}: ${errorMessage(cause, "unknown error")}`);
+      }
+      try {
+        await relaunch();
+      } catch (cause: unknown) {
+        throw new Error(`Update ${available.version} installed, but mdview could not restart: ${errorMessage(cause, "unknown error")}`);
+      }
+    }
+  };
 }
 
 type Semver = {

@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), message: vi.fn() }))
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path }));
 vi.mock("../../../src/lib/tauri", () => ({ resolveMarkdownImagePath: vi.fn() }));
-vi.mock("../../../src/lib/highlight", () => ({ highlightText: vi.fn() }));
+vi.mock("../../../src/lib/highlight", () => ({ highlightText: vi.fn(), activateMatch: vi.fn() }));
 vi.mock("../../../src/lib/markdown", () => ({
   containsRemoteResourceReference: () => false,
   sanitizeMermaidSvg: (svg: string) => svg

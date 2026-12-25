@@ -1,92 +1,71 @@
-import { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { useEffect, useRef } from "react";
 import type { HeadingEntry } from "../rendering/types";
 
 type OutlinePanelProps = {
   headings: readonly HeadingEntry[];
   activeHeadingId?: string | null;
-  open?: boolean;
   overlay?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  onClose: () => void;
   onNavigate: (headingId: string) => void;
 };
 
-export function OutlinePanel({
-  headings,
-  activeHeadingId,
-  open: controlledOpen,
-  overlay = false,
-  onOpenChange,
-  onNavigate
-}: OutlinePanelProps) {
-  const [localOpen, setLocalOpen] = useState(false);
-  const open = controlledOpen ?? localOpen;
-
-  function changeOpen(next: boolean) {
-    if (controlledOpen === undefined) setLocalOpen(next);
-    onOpenChange?.(next);
-  }
+export function OutlinePanel({ headings, activeHeadingId, overlay = false, onClose, onNavigate }: OutlinePanelProps) {
+  const listRef = useRef<HTMLOListElement>(null);
+  // A document that starts at H2 should not begin with an empty indent.
+  const topLevel = headings.reduce((lowest, heading) => Math.min(lowest, heading.level), 6);
 
   useEffect(() => {
-    if (!open || !overlay) return;
+    if (!overlay) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") changeOpen(false);
+      if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, overlay]);
+  }, [overlay, onClose]);
+
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(".is-active")?.scrollIntoView?.({ block: "nearest" });
+  }, [activeHeadingId]);
 
   return (
-    <>
-      <button
-        aria-expanded={open}
-        aria-controls="document-outline"
-        aria-label={open ? "Hide outline" : "Show outline"}
-        className="outline-toggle"
-        onClick={() => changeOpen(!open)}
-        type="button"
-      >
-        Outline
-      </button>
-      {open && (
-        <aside
-          aria-label="Document outline"
-          className={`outline-panel${overlay ? " is-overlay" : ""}`}
-          id="document-outline"
-        >
-          <div className="outline-panel-heading">
-            <h2>Outline</h2>
-            {overlay && (
-              <button aria-label="Close outline" onClick={() => changeOpen(false)} type="button">
-                Close
-              </button>
-            )}
-          </div>
-          {headings.length === 0 ? (
-            <p className="outline-empty">No headings in this document.</p>
-          ) : (
-            <nav aria-label="Headings">
-              <ol className="outline-list">
-                {headings.map((heading) => (
-                  <li key={`${heading.id}-${heading.ordinal}`}>
-                    <button
-                      aria-current={activeHeadingId === heading.id ? "location" : undefined}
-                      className={`outline-item${activeHeadingId === heading.id ? " is-active" : ""}`}
-                      onClick={() => {
-                        onNavigate(heading.id);
-                        if (overlay) changeOpen(false);
-                      }}
-                      style={{ paddingInlineStart: `${(heading.level - 1) * 0.75 + 0.5}rem` }}
-                      type="button"
-                    >
-                      {heading.text}
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            </nav>
-          )}
-        </aside>
+    <aside
+      aria-label="Document outline"
+      className={`outline-panel${overlay ? " is-overlay" : ""}`}
+      id="document-outline"
+    >
+      <div className="panel-heading">
+        <h2>Outline</h2>
+        <button aria-label="Close outline" className="icon-button is-small" onClick={onClose} title="Close outline" type="button">
+          <X size={14} />
+        </button>
+      </div>
+      {headings.length === 0 ? (
+        <p className="outline-empty">No headings in this document.</p>
+      ) : (
+        <nav aria-label="Headings">
+          <ol className="outline-list" ref={listRef}>
+            {headings.map((heading) => (
+              <li key={`${heading.id}-${heading.ordinal}`}>
+                <button
+                  aria-current={activeHeadingId === heading.id ? "location" : undefined}
+                  className={`outline-item${activeHeadingId === heading.id ? " is-active" : ""}`}
+                  data-depth={heading.level - topLevel}
+                  onClick={() => {
+                    onNavigate(heading.id);
+                    if (overlay) onClose();
+                  }}
+                  style={{ paddingInlineStart: `${(heading.level - topLevel) * 0.875 + 0.75}rem` }}
+                  title={heading.text}
+                  type="button"
+                >
+                  {heading.text}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </nav>
       )}
-    </>
+    </aside>
   );
 }

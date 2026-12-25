@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ask, message } from "@tauri-apps/plugin-dialog";
-import { highlightText } from "../lib/highlight";
+import { activateMatch, highlightText } from "../lib/highlight";
 import { classifyHref } from "../lib/links";
 import { enhanceCodeBlocks } from "../rendering/enhancers/code";
 import { enhanceMarkdownImages, prepareMarkdownImageSources } from "../rendering/enhancers/resources";
@@ -11,16 +11,23 @@ import type { HeadingEntry, RenderResult } from "../rendering/types";
 import type { MarkdownRenderState } from "../rendering/useMarkdownRender";
 import { ImageLightbox } from "./ImageLightbox";
 
+export type PreviewMenuRequest = { x: number; y: number; href: string | null; selection: string };
+
 type PreviewProps = {
   renderState: MarkdownRenderState;
   filePath: string | null;
-  theme: "light" | "dark";
+  /** Resolved theme name. Diagrams are drawn again when it changes. */
+  theme: string;
   searchQuery: string;
+  activeMatch?: number;
   allowRemoteImages?: boolean;
+  onMatchCount?: (count: number) => void;
   onToggleTask?: (line: number) => void;
   onOpenWikilink?: (target: string, heading?: string) => void;
   onOpenLocalLink?: (path: string, heading?: string) => void;
   onHeadingActive?: (headingId: string | null) => void;
+  onNotice?: (text: string) => void;
+  onMenu?: (request: PreviewMenuRequest) => void;
   scrollToHeading?: string;
   onHeadingNavigationComplete?: () => void;
 };
@@ -39,12 +46,26 @@ function findHeading(headings: readonly HeadingEntry[], value: string): HeadingE
     ?? headings.find((heading) => normalizeHeading(heading.text) === normalizeHeading(decoded));
 }
 
-function scrollToHeading(root: HTMLElement, headings: readonly HeadingEntry[], value: string): void {
+/** Finds a heading, a footnote, or an author's own `<a name>` anchor, in that order. */
+function findTarget(root: HTMLElement, headings: readonly HeadingEntry[], value: string): HTMLElement | null {
+  const decoded = decodeFragment(value);
+  if (decoded === "" || decoded === "top") return root;
   const heading = findHeading(headings, value);
-  if (!heading) return;
-  const element = Array.from(root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"))
-    .find((candidate) => candidate.id === heading.id);
-  element?.scrollIntoView({ block: "start" });
+  if (heading) return headingElements(root).find((candidate) => candidate.id === heading.id) ?? null;
+  return Array.from(root.querySelectorAll<HTMLElement>("[data-anchor], [id]")).find((element) => (
+    element.dataset.anchor === decoded || element.id === value || element.id === decoded
+  )) ?? null;
+}
+
+function headingElements(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"));
+}
+
+function scrollToTarget(root: HTMLElement, headings: readonly HeadingEntry[], value: string): boolean {
+  const target = findTarget(root, headings, value);
+  for (let details = target?.closest("details"); details; details = details.parentElement?.closest("details")) details.open = true;
+  target?.scrollIntoView({ block: "start" });
+  return target !== null;
 }
 
 export function Preview({
@@ -52,11 +73,15 @@ export function Preview({
   filePath,
   theme,
   searchQuery,
+  activeMatch = 0,
   allowRemoteImages = false,
+  onMatchCount,
   onToggleTask,
   onOpenWikilink,
   onOpenLocalLink,
   onHeadingActive,
+  onNotice,
+  onMenu,
   scrollToHeading: pendingHeading,
   onHeadingNavigationComplete
 }: PreviewProps) {
@@ -67,31 +92,37 @@ export function Preview({
   const htmlContent = useMemo(() => ({ __html: html }), [html]);
   const enhancementKey = result ? html : null;
 
-  useEffect(() => {
+  // Layout effects finish before the browser paints, so new HTML never shows
+  // for a frame without its frames, images, and diagrams.
+  useLayoutEffect(() => {
     const root = containerRef.current;
     if (!root || !result) return;
     return enhanceMarkdownImages(root, filePath, allowRemoteImages);
   }, [allowRemoteImages, filePath, html, result]);
 
-  useEffect(() => {
-    const root = containerRef.current;
-    if (!root || !result) return;
-    return enhanceMermaid(root, theme, allowRemoteImages);
-  }, [allowRemoteImages, html, result, theme]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = containerRef.current;
     if (!root || enhancementKey === null) return;
     enhanceTables(root);
     return enhanceCodeBlocks(root);
   }, [enhancementKey]);
 
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root || enhancementKey === null) return;
+    return enhanceMermaid(root, theme, allowRemoteImages);
+  }, [allowRemoteImages, enhancementKey, theme]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = containerRef.current;
     if (!root || !result) return;
-    const taskCheckboxes = root.querySelectorAll<HTMLLIElement>("li.task-list-item input[type=\"checkbox\"]");
-    taskCheckboxes.forEach((checkbox) => checkbox.removeAttribute("disabled"));
+    const taskCheckboxes = root.querySelectorAll<HTMLInputElement>("li.task-list-item input[type=\"checkbox\"]");
+    taskCheckboxes.forEach((checkbox) => {
+      checkbox.removeAttribute("disabled");
+      if (!checkbox.hasAttribute("aria-label")) {
+        checkbox.setAttribute("aria-label", checkbox.closest("li")?.textContent?.trim().slice(0, 120) || "Task");
+      }
+    });
     const onChange = (event: Event) => {
       const target = event.target;
       if (!(target instanceof HTMLInputElement) || !target.matches("li.task-list-item input[type=\"checkbox\"]")) return;
@@ -105,33 +136,48 @@ export function Preview({
   useEffect(() => {
     const root = containerRef.current;
     if (!root || !result) return;
-    highlightText(root, searchQuery);
-  }, [html, result, searchQuery]);
+    onMatchCount?.(highlightText(root, searchQuery));
+  }, [html, onMatchCount, result, searchQuery]);
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (root && result && searchQuery.trim()) activateMatch(root, activeMatch);
+    // Typing re-renders the preview; only a new query or step should scroll it.
+  }, [activeMatch, searchQuery]);
 
   useEffect(() => {
     const root = containerRef.current;
     if (!root || !result || !pendingHeading) return;
-    scrollToHeading(root, result.headings, pendingHeading);
+    if (!scrollToTarget(root, result.headings, pendingHeading)) {
+      onNotice?.(`This document has no section named "${decodeFragment(pendingHeading)}".`);
+    }
     onHeadingNavigationComplete?.();
-  }, [html, onHeadingNavigationComplete, pendingHeading, result]);
+  }, [html, onHeadingNavigationComplete, onNotice, pendingHeading, result]);
 
   useEffect(() => {
     const root = containerRef.current;
-    if (!root || !result || typeof IntersectionObserver === "undefined") return;
-    const elements = new Map<string, HTMLElement>();
-    for (const heading of result.headings) {
-      const element = Array.from(root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"))
-        .find((candidate) => candidate.id === heading.id);
-      if (element) elements.set(heading.id, element);
-    }
-    const observer = new IntersectionObserver((entries) => {
-      const visible = entries
-        .filter((entry) => entry.isIntersecting)
-        .sort((left, right) => left.boundingClientRect.top - right.boundingClientRect.top);
-      if (visible[0]) onHeadingActive?.((visible[0].target as HTMLElement).id);
-    }, { root: root.parentElement, rootMargin: "-8% 0px -78% 0px", threshold: 0 });
-    elements.forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
+    const scroller = root?.parentElement;
+    if (!root || !scroller || !result || !onHeadingActive) return;
+    const elements = headingElements(root).filter((element) => element.id && element.id !== "footnote-label");
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const line = scroller.getBoundingClientRect().top + 96;
+      const atEnd = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+      let active: string | null = elements[0]?.id ?? null;
+      for (const element of elements) {
+        if (!atEnd && element.getBoundingClientRect().top > line) break;
+        active = element.id;
+      }
+      onHeadingActive(active);
+    };
+    const onScroll = () => { frame ||= requestAnimationFrame(update); };
+    update();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+    };
   }, [html, onHeadingActive, result]);
 
   async function handleLink(anchor: Element): Promise<void> {
@@ -159,7 +205,10 @@ export function Preview({
     }
 
     if (classified.kind === "anchor") {
-      if (containerRef.current && result) scrollToHeading(containerRef.current, result.headings, classified.href.slice(1));
+      const fragment = classified.href.slice(1);
+      if (containerRef.current && result && !scrollToTarget(containerRef.current, result.headings, fragment)) {
+        onNotice?.(`This document has no section named "${decodeFragment(fragment)}".`);
+      }
       return;
     }
 
@@ -175,7 +224,12 @@ export function Preview({
       return;
     }
 
-    await message("mdview blocked this link because its protocol is not permitted.", { title: "Link blocked", kind: "warning" });
+    const hasProtocol = /^[a-z][a-z\d+.-]*:/i.test(classified.href.trim());
+    await message(hasProtocol
+      ? "mdview blocked this link because its protocol is not permitted."
+      : "mdview opens linked Markdown and text files that sit relative to this document. This link points to something else.", {
+      title: "Link blocked", kind: "warning"
+    });
   }
 
   function interceptLinkEvent(event: React.MouseEvent<HTMLElement>): Element | null {
@@ -186,8 +240,8 @@ export function Preview({
     return anchor;
   }
 
-  if (renderState.status === "error") return <pre className="render-error">{renderState.error}</pre>;
-  if (renderState.status === "loading") return <article className="preview markdown-body" aria-busy="true"><p>Rendering Markdown…</p></article>;
+  if (renderState.status === "error") return <pre className="render-error" role="alert">{renderState.error}</pre>;
+  if (renderState.status === "loading") return <article className="preview markdown-body is-loading" aria-busy="true"><p>Rendering Markdown…</p></article>;
 
   return (
     <>
@@ -196,7 +250,10 @@ export function Preview({
         ref={containerRef}
         onClick={(event) => {
           const anchor = interceptLinkEvent(event);
-          if (anchor) void handleLink(anchor);
+          if (anchor) {
+            void handleLink(anchor);
+            return;
+          }
           const image = (event.target as Element).closest<HTMLImageElement>("img");
           if (image?.dataset.mdviewResource === "loaded" && image.src) {
             setLightbox({ src: image.src, alt: image.alt });
@@ -207,7 +264,15 @@ export function Preview({
           const anchor = interceptLinkEvent(event);
           if (anchor) void handleLink(anchor);
         }}
-        onContextMenu={(event) => { interceptLinkEvent(event); }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onMenu?.({
+            x: event.clientX,
+            y: event.clientY,
+            href: (event.target as Element).closest("a[href]")?.getAttribute("href") ?? null,
+            selection: window.getSelection()?.toString() ?? ""
+          });
+        }}
         dangerouslySetInnerHTML={htmlContent}
       />
       <ImageLightbox
