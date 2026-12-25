@@ -15,7 +15,9 @@ export function createEmptyTab(id: string, isOpen = false): MarkdownTab {
     hasBom: false,
     modifiedMs: null,
     warning: null,
-    dirty: false
+    lossy: false,
+    dirty: false,
+    revision: 0
   };
 }
 
@@ -32,7 +34,8 @@ export function tabFromFile(response: ReadFileResponse, id: string): MarkdownTab
     lineEnding: dominantLineEnding(text),
     hasBom,
     modifiedMs: response.modifiedMs ?? null,
-    warning: response.lossy ? normalizeMarkdownText(response.contents).warning : null
+    warning: response.lossy ? normalizeMarkdownText(response.contents).warning : null,
+    lossy: response.lossy
   };
 }
 
@@ -44,6 +47,16 @@ export function fileContents(tab: Pick<MarkdownTab, "lineEnding" | "hasBom">, ma
 
 export function editTab(tab: MarkdownTab, markdown: string): MarkdownTab {
   return { ...tab, markdown, dirty: markdown !== tab.savedMarkdown };
+}
+
+/** Changes the text from outside the editor, such as ticking a checkbox on the page. */
+export function replaceText(tab: MarkdownTab, markdown: string): MarkdownTab {
+  return { ...editTab(tab, markdown), revision: tab.revision + 1 };
+}
+
+/** Puts a freshly read file in a tab that may already show an older version of it. */
+export function replaceDocument(tab: MarkdownTab, next: MarkdownTab): MarkdownTab {
+  return { ...next, revision: tab.markdown === next.markdown ? tab.revision : tab.revision + 1 };
 }
 
 export function isBlankStartTab(tab: MarkdownTab): boolean {

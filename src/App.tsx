@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ConfirmDialog, OverwriteDialog } from "./components/ConfirmDialog";
+import { ConfirmDialog, OverwriteDialog, type OverwriteReason } from "./components/ConfirmDialog";
 import { HomeScreen } from "./components/HomeScreen";
 import { WindowTitleBar } from "./components/layout/WindowTitleBar";
 import { ContextMenu, type MenuItem } from "./components/menu/Menu";
@@ -19,7 +19,7 @@ import { Toolbar } from "./components/Toolbar";
 import { classifyAttachment, markdownForAttachment, relativePosix, sanitizeAttachmentName } from "./lib/attachments";
 import { copyText } from "./lib/clipboard";
 import { defaultSettings, normalizeSettings, stepZoom } from "./lib/defaults";
-import { createEmptyTab, editTab, fileContents, isBlankStartTab, tabFromFile } from "./lib/documents";
+import { createEmptyTab, editTab, fileContents, isBlankStartTab, replaceDocument, replaceText, tabFromFile } from "./lib/documents";
 import { errorMessage } from "./lib/errors";
 import { findInText } from "./lib/highlight";
 import { getMarkdownFileName, isMarkdownLikePath } from "./lib/markdown";
@@ -46,10 +46,10 @@ import {
 import { keepHeadingsWithFigures } from "./lib/printLayout";
 import { resolveTheme, themes } from "./lib/themes";
 import { useScrollSync } from "./lib/useScrollSync";
-import { requestWindowClose, setWindowTitle, toggleFullscreenWindow, watchWindowFrame, type WindowFrame } from "./lib/windowControls";
+import { hasOtherWindows, requestWindowClose, setWindowTitle, toggleFullscreenWindow, watchWindowFrame, type WindowFrame } from "./lib/windowControls";
 import { forgetAuthorizedImages } from "./rendering/enhancers/resources";
 import { useMarkdownRender } from "./rendering/useMarkdownRender";
-import type { AppSettings, MarkdownTab, PageWidth, ReadFileResponse, ViewMode } from "./types";
+import type { AppSettings, MarkdownTab, PageWidth, ReadFileResponse, UpdateCheckResult, ViewMode } from "./types";
 import "./styles.css";
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -112,10 +112,12 @@ export default function App() {
   const [preferences, setPreferences] = useState<PreferencesSection | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
-  const installUpdateRef = useRef<(() => Promise<void>) | null>(null);
+  const updateRef = useRef<Extract<UpdateCheckResult, { status: "available" }> | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const pendingActionRef = useRef(pendingAction);
+  pendingActionRef.current = pendingAction;
   const [isResolvingPendingAction, setIsResolvingPendingAction] = useState(false);
-  const [overwrite, setOverwrite] = useState<{ name: string; resolve: (replace: boolean) => void } | null>(null);
+  const [overwrite, setOverwrite] = useState<{ name: string; reason: OverwriteReason; resolve: (replace: boolean) => void } | null>(null);
   const [contextMenu, setContextMenu] = useState<OpenContextMenu | null>(null);
   const [dropActive, setDropActive] = useState(false);
   // Counts requests, so printing twice in a row still triggers twice. 0 means idle.
@@ -126,12 +128,15 @@ export default function App() {
   const sourceScrollRef = useRef<HTMLElement | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const printRef = useRef<HTMLDivElement>(null);
+  const printedRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const openQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const scrollMemoryRef = useRef(new Map<string, { source: number; preview: number }>());
   const restoredTabRef = useRef<string | null>(null);
   const pendingLineRef = useRef<number | null>(null);
   const warnedDiskChangeRef = useRef(new Map<string, number>());
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const tickedRef = useRef(new Map<string, string>());
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const hasDocument = activeTab.isOpen;
@@ -274,7 +279,7 @@ export default function App() {
     const id = existingId ?? (isBlankStartTab(active) ? active.id : nextTabId());
     const document = tabFromFile(response, id);
     updateTabs((current) => current.some((tab) => tab.id === id)
-      ? current.map((tab) => tab.id === id ? document : tab)
+      ? current.map((tab) => tab.id === id ? replaceDocument(tab, document) : tab)
       : [...current, document]);
     selectTab(id);
     rememberRecent(response.path);
@@ -357,10 +362,21 @@ export default function App() {
     return pathsAlias(target, otherPaths);
   }
 
+  async function diskTime(path: string): Promise<number | null> {
+    return await Promise.resolve(fileModifiedMs(path)).catch(() => null) ?? null;
+  }
+
+  /** Saves run one after another, so each one sees what the last one wrote. */
+  function inSaveOrder<T>(work: () => Promise<T>): Promise<T> {
+    const result = saveQueueRef.current.then(work);
+    saveQueueRef.current = result.catch(() => undefined);
+    return result;
+  }
+
   /** Writes a snapshot, then records it. Returns false when newer edits are still unsaved. */
   async function writeTab(tab: MarkdownTab, path: string, markdown: string): Promise<boolean> {
     const savedPath = await writeMarkdownFile(path, fileContents(tab, markdown));
-    const modifiedMs = await Promise.resolve(fileModifiedMs(savedPath)).catch(() => null) ?? null;
+    const modifiedMs = await diskTime(savedPath);
     updateTab(tab.id, (current) => ({
       ...current,
       path: savedPath,
@@ -368,34 +384,51 @@ export default function App() {
       savedMarkdown: markdown,
       modifiedMs,
       warning: null,
+      lossy: false,
       dirty: current.markdown !== markdown
     }));
     return !tabsRef.current.find((candidate) => candidate.id === tab.id)?.dirty;
   }
 
-  async function confirmOverwrite(tab: MarkdownTab): Promise<boolean> {
-    if (!tab.path || tab.modifiedMs === null) return true;
-    const onDisk = await Promise.resolve(fileModifiedMs(tab.path)).catch(() => null);
-    if (onDisk == null || onDisk === tab.modifiedMs) return true;
-    return new Promise((resolve) => setOverwrite({ name: tab.name, resolve }));
+  function askToOverwrite(name: string, reason: OverwriteReason): Promise<boolean> {
+    return new Promise((resolve) => setOverwrite({ name, reason, resolve }));
   }
 
-  async function saveTab(tabId: string, forceSaveAs = false): Promise<boolean> {
-    const target = tabsRef.current.find((tab) => tab.id === tabId);
-    if (!target?.isOpen) return false;
+  async function confirmOverwrite(tab: MarkdownTab): Promise<boolean> {
+    if (!tab.path) return true;
+    const onDisk = tab.modifiedMs === null ? null : await diskTime(tab.path);
+    if (onDisk !== null && onDisk !== tab.modifiedMs && !(await askToOverwrite(tab.name, "changed"))) return false;
+    return !tab.lossy || askToOverwrite(tab.name, "encoding");
+  }
+
+  function saveTab(tabId: string, forceSaveAs = false): Promise<boolean> {
+    return inSaveOrder(() => saveTabNow(tabId, forceSaveAs));
+  }
+
+  async function saveTabNow(tabId: string, forceSaveAs: boolean): Promise<boolean> {
+    const opened = tabsRef.current.find((tab) => tab.id === tabId);
+    if (!opened?.isOpen) return false;
 
     try {
-      let path = target.path;
+      let path = opened.path;
+      let namedByDialog = true;
       if (!path || forceSaveAs) {
-        path = await saveMarkdownDialog(target.path);
-        if (!path) return false;
-      } else if (!(await confirmOverwrite(target))) {
+        const chosen = await saveMarkdownDialog(opened.path);
+        if (!chosen) return false;
+        path = isMarkdownLikePath(chosen) ? chosen : `${chosen}.md`;
+        namedByDialog = path === chosen;
+      } else if (!(await confirmOverwrite(opened))) {
         return false;
       }
       if (await isPathOwnedByAnotherTab(path, tabId)) {
         notify("That file is already open in another tab.", "error");
         return false;
       }
+      // The system dialog asked about the name as typed, not the one with ".md" added.
+      if (!namedByDialog && await diskTime(path) !== null && !(await askToOverwrite(getMarkdownFileName(path), "exists"))) return false;
+
+      const target = tabsRef.current.find((tab) => tab.id === tabId);
+      if (!target) return false;
       setSavingTabId(tabId);
       const savedAll = await writeTab(target, path, target.markdown);
       if (!target.path || forceSaveAs) {
@@ -423,25 +456,39 @@ export default function App() {
     );
     if (lines[line] === original) return;
     const markdown = lines.join("\n");
-    updateTab(tab.id, (current) => editTab(current, markdown));
     // Ticking a box saves a clean file. With other edits pending, saving here
-    // would write work the user has not chosen to save yet.
-    if (!tab.path || tab.dirty) return;
+    // would write work the user has not chosen to save yet. An earlier tick that
+    // is still being saved is not such an edit.
+    const onlyTicks = !tab.dirty || tickedRef.current.get(tab.id) === tab.markdown;
+    updateTab(tab.id, (current) => replaceText(current, markdown));
+    if (!tab.path || tab.lossy || !onlyTicks) return;
+    tickedRef.current.set(tab.id, markdown);
     try {
-      await writeTab(tab, tab.path, markdown);
+      await inSaveOrder(async () => {
+        const current = tabsRef.current.find((candidate) => candidate.id === tab.id);
+        if (current?.path && await confirmOverwrite(current)) await writeTab(current, current.path, markdown);
+      });
     } catch (cause) {
       notifyError(cause, "Could not save checkbox state.");
+    } finally {
+      if (tickedRef.current.get(tab.id) === markdown) tickedRef.current.delete(tab.id);
     }
   }
 
   // ---- Changes made on disk by other programs --------------------------------
 
-  async function reloadTab(tabId: string): Promise<void> {
+  /** Returns false when the text changed while the file was being read; that text stays. */
+  async function reloadTab(tabId: string): Promise<boolean> {
     const tab = tabsRef.current.find((candidate) => candidate.id === tabId);
-    if (!tab?.path) return;
+    if (!tab?.path) return false;
     const response = await readMarkdownFile(tab.path);
+    const latest = tabsRef.current.find((candidate) => candidate.id === tabId);
+    if (!latest || latest.path !== tab.path || latest.markdown !== tab.markdown) return false;
     forgetAuthorizedImages();
-    updateTab(tabId, (current) => ({ ...tabFromFile(response, tabId), path: current.path, name: current.name }));
+    updateTab(tabId, (current) => ({
+      ...replaceDocument(current, tabFromFile(response, tabId)), path: current.path, name: current.name
+    }));
+    return true;
   }
 
   function handleReload() {
@@ -449,8 +496,8 @@ export default function App() {
     if (!tab.path) return;
     const run = async () => {
       try {
-        await reloadTab(tab.id);
-        notify("Reloaded from disk.");
+        if (await reloadTab(tab.id)) notify("Reloaded from disk.");
+        else notify("Not reloaded, because the text changed in the meantime.", "error");
       } catch (cause) {
         notifyError(cause, "Could not reload file.");
       }
@@ -470,7 +517,7 @@ export default function App() {
     const onDisk = await fileModifiedMs(tab.path);
     const latest = tabsRef.current.find((candidate) => candidate.id === tab.id);
     if (onDisk == null || !latest || latest.path !== tab.path || latest.modifiedMs !== tab.modifiedMs || onDisk === tab.modifiedMs) return;
-    if (!latest.dirty) return reloadTab(tab.id);
+    if (!latest.dirty) return void await reloadTab(tab.id);
     if (warnedDiskChangeRef.current.get(tab.id) === onDisk) return;
     warnedDiskChangeRef.current.set(tab.id, onDisk);
     updateTab(tab.id, (current) => ({
@@ -520,7 +567,9 @@ export default function App() {
     }
     try {
       await openMarkdownWindow(tab.path);
-      closeTabs([tab.id]);
+      if (tabsRef.current.find((candidate) => candidate.id === tab.id)?.dirty) {
+        notify("Opened in a new window. This tab stays too, because it has newer edits.");
+      } else closeTabs([tab.id]);
     } catch (cause) {
       notifyError(cause, "Could not open a new window.");
     }
@@ -546,14 +595,17 @@ export default function App() {
     if (!pending) return;
     if (save) {
       setIsResolvingPendingAction(true);
-      for (const tabId of pending.tabIds) {
-        if (await saveTab(tabId)) continue;
+      try {
+        for (const tabId of pending.tabIds) {
+          const saved = await saveTab(tabId);
+          // Cancel may have been pressed while the file was being written.
+          if (pendingActionRef.current !== pending) return;
+          if (!saved) return setPendingAction(null);
+        }
+      } finally {
         setIsResolvingPendingAction(false);
-        setPendingAction(null);
-        return;
       }
     }
-    setIsResolvingPendingAction(false);
     setPendingAction(null);
     await pending.run();
   }
@@ -618,12 +670,10 @@ export default function App() {
 
   // ---- Attachments ---------------------------------------------------------
 
-  function insertAtCursor(text: string) {
-    if (editorRef.current) {
-      editorRef.current.insert(text);
-      return;
-    }
-    updateTab(activeTabIdRef.current, (tab) => editTab(tab, tab.markdown ? `${tab.markdown}\n${text}` : text));
+  /** The tab may no longer be the one on screen by the time a large file is stored. */
+  function insertIntoTab(tabId: string, text: string) {
+    if (tabId === activeTabIdRef.current && editorRef.current) editorRef.current.insert(text);
+    else updateTab(tabId, (tab) => replaceText(tab, tab.markdown ? `${tab.markdown}\n${text}` : text));
   }
 
   async function attachPaths(paths: string[]) {
@@ -638,7 +688,7 @@ export default function App() {
       try {
         const inside = dropped.replaceAll("\\", "/").startsWith(`${baseDir}/`);
         const attached = inside ? dropped : await copyAttachment(dropped, tab.path, `${baseDir}/assets/${name}`);
-        insertAtCursor(markdownForAttachment(classifyAttachment(name), relativePosix(tab.path, attached), name));
+        insertIntoTab(tab.id, markdownForAttachment(classifyAttachment(name), relativePosix(tab.path, attached), name));
       } catch (cause) {
         notifyError(cause, `Could not attach ${name}`);
       }
@@ -655,8 +705,7 @@ export default function App() {
     await openAll(documents);
   }
 
-  async function writeFileAttachment(file: File, fallbackName: string) {
-    const { path } = currentTab();
+  async function writeFileAttachment({ id, path }: MarkdownTab, file: File, fallbackName: string) {
     if (!path) return;
     const name = sanitizeAttachmentName(file.name || fallbackName);
     if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -664,18 +713,19 @@ export default function App() {
       return;
     }
     const saved = await writeAttachmentBytes(path, name, new Uint8Array(await file.arrayBuffer()));
-    insertAtCursor(markdownForAttachment(classifyAttachment(name), relativePosix(path, saved), name));
+    insertIntoTab(id, markdownForAttachment(classifyAttachment(name), relativePosix(path, saved), name));
   }
 
   async function attachFiles(files: File[], action: "paste" | "drop") {
-    if (!currentTab().path) {
+    const tab = currentTab();
+    if (!tab.path) {
       notify(action === "paste" ? "Save the file first, then paste images." : "Save the file first, then drop files.", "error");
       return;
     }
     for (const file of files) {
       const fallbackName = action === "paste" ? `pasted-${Date.now()}.png` : `dropped-${Date.now()}`;
       try {
-        await writeFileAttachment(file, fallbackName);
+        await writeFileAttachment(tab, file, fallbackName);
       } catch (cause) {
         notifyError(cause, `Could not attach ${file.name || fallbackName}`);
       }
@@ -755,7 +805,7 @@ export default function App() {
 
   // Paper gets its own light copy of the page, whatever the view and theme are.
   useEffect(() => {
-    if (!printRequest || renderState.status === "loading") return;
+    if (!printRequest || printedRef.current === printRequest || renderState.status === "loading") return;
     let cancelled = false;
     const deadline = Date.now() + PRINT_READY_MS;
     const printWhenReady = () => {
@@ -769,16 +819,26 @@ export default function App() {
       if (waiting && Date.now() < deadline) setTimeout(printWhenReady, 60);
       else {
         if (page) keepHeadingsWithFigures(page);
-        setTimeout(() => { if (!cancelled) window.print(); }, PRINT_SETTLE_MS);
+        setTimeout(() => {
+          if (cancelled) return;
+          printedRef.current = printRequest;
+          window.print();
+          // macOS prints through a native sheet that never reports back. It blocks
+          // the window, so the next click means it is gone.
+          if (platform === "mac") window.addEventListener("pointerdown", () => setPrintRequest(0), { once: true });
+        }, PRINT_SETTLE_MS);
       }
     };
     printWhenReady();
     return () => { cancelled = true; };
-  }, [printRequest, renderState.status]);
+  }, [platform, printRequest, renderState.status]);
   useEffect(() => {
     // WebKitGTK reads the live page while its dialog is open, so the copy has
     // to stay until printing is over.
-    const onAfterPrint = () => setPrintRequest(0);
+    const onAfterPrint = () => {
+      printedRef.current = 0;
+      setPrintRequest(0);
+    };
     window.addEventListener("afterprint", onAfterPrint);
     return () => window.removeEventListener("afterprint", onAfterPrint);
   }, []);
@@ -810,7 +870,9 @@ export default function App() {
 
     void openRequests.then(async () => {
       const queryFile = new URLSearchParams(window.location.search).get("file");
-      await latestRef.current.openAll(queryFile ? [queryFile] : await startupOpenFiles());
+      // Also tells the backend that this window can receive files from now on.
+      const waiting = await startupOpenFiles();
+      await latestRef.current.openAll(queryFile ? [queryFile, ...waiting] : waiting);
     }).catch(() => undefined);
 
     return () => {
@@ -877,6 +939,8 @@ export default function App() {
       window.removeEventListener("focus", check);
     };
   }, []);
+  // A file may have changed while its tab was in the background.
+  useEffect(() => void latestRef.current.checkActiveFileOnDisk().catch(() => undefined), [activeTabId]);
 
   // ---- Updates -------------------------------------------------------------
 
@@ -888,23 +952,33 @@ export default function App() {
         setUpdateState({ status: "message", text: "Latest version already installed." });
         return;
       }
-      installUpdateRef.current = result.install;
+      updateRef.current = result;
       setUpdateState({ status: "available", version: result.version, installing: false });
     } catch (cause) {
       setUpdateState({ status: "message", text: errorMessage(cause, "Could not check for updates.") });
     }
   }
 
+  async function reasonNotToRestart(): Promise<string | null> {
+    if (tabsRef.current.some((tab) => tab.dirty)) return "Save or close your unsaved files first. Installing restarts mdview.";
+    // Restarting ends every window, and this one cannot see their unsaved files.
+    if (await hasOtherWindows().catch(() => false)) return "Close the other mdview windows first. Installing restarts mdview.";
+    return null;
+  }
+
   async function handleInstallUpdate() {
-    if (updateState.status !== "available") return;
-    if (tabsRef.current.some((tab) => tab.dirty)) {
-      setUpdateState({ status: "message", text: "Save or close your unsaved files first. Installing restarts mdview." });
-      return;
-    }
-    setUpdateState({ ...updateState, installing: true });
+    const update = updateRef.current;
+    if (updateState.status !== "available" || !update) return;
+    const available = { status: "available" as const, version: update.version, installing: false };
+    setUpdateState({ ...available, installing: true });
     try {
-      await flushSettings();
-      await installUpdateRef.current?.();
+      // Every step can take a while and typing goes on, so ask again each time.
+      for (const step of [update.download, update.install, update.restart]) {
+        const note = await reasonNotToRestart();
+        if (note) return setUpdateState({ ...available, note });
+        await flushSettings();
+        await step();
+      }
     } catch (cause) {
       setUpdateState({ status: "message", text: errorMessage(cause, "Could not install the update.") });
     }
@@ -1061,7 +1135,10 @@ export default function App() {
   const dialogOpen = preferences !== null || shortcutsOpen || pendingAction !== null || overwrite !== null;
   const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   onKeyDownRef.current = (event) => {
-    if (event.defaultPrevented || dialogOpen) return;
+    // The WebView's own reload would drop every tab, with or without a dialog open.
+    if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) event.preventDefault();
+    else if (event.defaultPrevented) return;
+    if (dialogOpen) return;
     const run = (action: () => void) => {
       event.preventDefault();
       action();
@@ -1217,6 +1294,7 @@ export default function App() {
           <SourceEditor
             activeMatch={mode === "source" ? currentMatch : -1}
             key={activeTab.id}
+            revision={activeTab.revision}
             onCaret={setCaret}
             onChange={(markdown) => updateTab(activeTab.id, (tab) => editTab(tab, markdown))}
             onDragOver={(event) => {
@@ -1327,7 +1405,9 @@ export default function App() {
       ) : null}
       {overwrite ? (
         <OverwriteDialog
+          key={overwrite.reason}
           name={overwrite.name}
+          reason={overwrite.reason}
           onAnswer={(replace) => {
             setOverwrite(null);
             overwrite.resolve(replace);

@@ -1,5 +1,7 @@
 import { renderFrontMatter, splitFrontMatter } from "./frontMatter";
-import { createRenderParser, createRenderSession, escapeAttribute, promoteStandaloneMermaid } from "./parser";
+import {
+  createRenderParser, createRenderSession, escapeAttribute, mathPlaceholder, mathToSource, promoteStandaloneMermaid, type RenderSession
+} from "./parser";
 import { applyPreviewElementPolicy, sanitizeMarkdownHtml } from "./security";
 import type { RenderOptions, RenderResult } from "./types";
 import { assignSourceAnchors } from "./sourceLayout";
@@ -15,8 +17,10 @@ export async function renderMarkdownDocument(
   if (frontMatter) session.sourceLines.forEach((line, index, lines) => { lines[index] = line + frontMatter.lineCount; });
   const properties = frontMatter ? renderFrontMatter(frontMatter.entries, escapeAttribute) : "";
   const parsed = properties + await parser.parse(prepared);
-  let html = sanitizeMarkdownHtml(addTaskListClasses(parsed, session.sourceMarkerPrefix));
-  for (const [placeholder, mathHtml] of session.math) html = html.replaceAll(placeholder, mathHtml);
+  let html = sanitizeMarkdownHtml(
+    addTaskListClasses(parsed, session.sourceMarkerPrefix), [session.sourceMarkerPrefix, session.headingMarkerPrefix]
+  );
+  html = insertMath(html, session);
   html = assignHeadingIds(html, session.headingMarkerPrefix, session.headings);
   html = assignSourceAnchors(html, session.sourceMarkerPrefix);
 
@@ -26,6 +30,34 @@ export async function renderMarkdownDocument(
     resources: session.resources,
     diagnostics: session.diagnostics
   };
+}
+
+/** Generated math is already sanitized markup, so it may only ever replace text, never part of a tag. */
+function insertMath(html: string, session: RenderSession): string {
+  if (session.math.size === 0) return html;
+  const document = new DOMParser().parseFromString(html, "text/html");
+  document.querySelectorAll("*").forEach((element) => {
+    for (const attribute of Array.from(element.attributes)) attribute.value = mathToSource(attribute.value, session);
+  });
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  for (const node of texts) {
+    const placeholders = node.data.match(mathPlaceholder(session));
+    if (!placeholders) continue;
+    const plain = node.data.split(mathPlaceholder(session));
+    const fragment = document.createDocumentFragment();
+    plain.forEach((text, index) => {
+      if (text) fragment.append(text);
+      const math = session.math.get(placeholders[index] ?? "");
+      if (!math) return;
+      const template = document.createElement("template");
+      template.innerHTML = math.html;
+      fragment.append(template.content);
+    });
+    node.replaceWith(fragment);
+  }
+  return document.body.innerHTML;
 }
 
 function assignHeadingIds(html: string, markerPrefix: string, headings: RenderResult["headings"]): string {

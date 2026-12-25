@@ -21,6 +21,8 @@ export type CaretPosition = { line: number; column: number };
 type SourceEditorProps = {
   ref?: Ref<SourceEditorHandle>;
   value: string;
+  /** A new number means the text was replaced from outside; the browser's undo history no longer fits it. */
+  revision: number;
   wordWrap: boolean;
   searchQuery: string;
   activeMatch: number;
@@ -34,11 +36,12 @@ type SourceEditorProps = {
 };
 
 export function SourceEditor({
-  ref, value, wordWrap, searchQuery, activeMatch, scrollerRef,
+  ref, value, revision, wordWrap, searchQuery, activeMatch, scrollerRef,
   onChange, onScroll, onCaret, onPaste, onDragOver, onDrop
 }: SourceEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const plainScrollRef = useRef(0);
   const [currentLine, setCurrentLine] = useState(0);
   const lines = useMemo(() => value.split("\n"), [value]);
   const highlighted = lines.length <= MAX_HIGHLIGHTED_LINES && value.length <= MAX_HIGHLIGHTED_LENGTH;
@@ -51,7 +54,12 @@ export function SourceEditor({
   useLayoutEffect(() => {
     scrollerRef.current = highlighted ? wrapperRef.current : textareaRef.current;
     return () => { scrollerRef.current = null; };
-  }, [highlighted, scrollerRef]);
+  }, [highlighted, revision, scrollerRef]);
+
+  // Without highlighting the textarea itself scrolls, and a new one starts at the top.
+  useLayoutEffect(() => {
+    if (!highlighted && textareaRef.current) textareaRef.current.scrollTop = plainScrollRef.current;
+  }, [highlighted, revision]);
 
   useImperativeHandle(ref, () => ({
     focus: () => textareaRef.current?.focus({ preventScroll: true }),
@@ -105,6 +113,7 @@ export function SourceEditor({
           autoComplete="off"
           autoCorrect="off"
           className="source-pane"
+          key={revision}
           onChange={(event) => onChange(event.currentTarget.value)}
           onDragOver={onDragOver}
           onDrop={onDrop}
@@ -112,10 +121,23 @@ export function SourceEditor({
             if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
             if (typeof document.execCommand !== "function") return;
             event.preventDefault();
-            document.execCommand("insertText", false, "  ");
+            const textarea = event.currentTarget;
+            const { selectionStart, selectionEnd } = textarea;
+            if (!textarea.value.slice(selectionStart, selectionEnd).includes("\n")) {
+              document.execCommand("insertText", false, "  ");
+              return;
+            }
+            const start = textarea.value.lastIndexOf("\n", selectionStart - 1) + 1;
+            const indented = textarea.value.slice(start, selectionEnd).replace(/^(?=.)/gm, "  ");
+            textarea.setSelectionRange(start, selectionEnd);
+            document.execCommand("insertText", false, indented);
+            textarea.setSelectionRange(start, start + indented.length);
           }}
           onPaste={onPaste}
-          onScroll={highlighted ? undefined : onScroll}
+          onScroll={highlighted ? undefined : (event) => {
+            plainScrollRef.current = event.currentTarget.scrollTop;
+            onScroll();
+          }}
           onSelect={reportCaret}
           placeholder="Start with a heading, paste notes, or drop in a Mermaid sketch."
           ref={textareaRef}

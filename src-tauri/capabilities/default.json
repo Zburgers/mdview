@@ -5,6 +5,7 @@
   "windows": ["main", "mdview-*"],
   "permissions": [
     "core:default",
+    "core:webview:allow-print",
     "core:window:allow-close",
     "core:window:allow-destroy",
     "core:window:allow-minimize",

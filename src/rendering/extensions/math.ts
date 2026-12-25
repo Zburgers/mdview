@@ -19,7 +19,7 @@ export function createMathExtensions(
       maxSize: MAX_MATH_SIZE,
       maxExpand: MAX_MATH_EXPAND
     });
-    session.math.set(placeholder, sanitizeKaTeXHtml(rendered));
+    session.math.set(placeholder, { html: sanitizeKaTeXHtml(rendered), source: math });
     return placeholder;
   };
 

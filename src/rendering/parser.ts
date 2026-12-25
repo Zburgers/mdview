@@ -1,4 +1,4 @@
-import { Marked, Renderer, type Token } from "marked";
+import { Marked, Renderer, Tokenizer, type Token, type Tokens } from "marked";
 import markedFootnote from "marked-footnote";
 import { createCalloutExtension } from "./extensions/callouts";
 import { createCodeRenderer } from "./extensions/code";
@@ -13,7 +13,8 @@ export type RenderSession = {
   headings: HeadingEntry[];
   resources: RenderResource[];
   diagnostics: RenderDiagnostic[];
-  math: Map<string, string>;
+  /** Placeholder to generated markup, plus the source to show where markup cannot go. */
+  math: Map<string, { html: string; source: string }>;
   slugger: Slugger;
   mathPrefix: string;
   nextMathIndex: number;
@@ -23,12 +24,8 @@ export type RenderSession = {
 };
 
 export function createRenderSession(markdown: string): RenderSession {
-  let mathPrefix = "__MDVIEW_KATEX_";
-  while (markdown.includes(mathPrefix)) mathPrefix += "_";
-  let headingMarkerPrefix = "__MDVIEW_HEADING_";
-  while (markdown.includes(headingMarkerPrefix)) headingMarkerPrefix += "_";
-  let sourceMarkerPrefix = "__MDVIEW_SOURCE_";
-  while (markdown.includes(sourceMarkerPrefix)) sourceMarkerPrefix += "_";
+  // Unguessable, so a document cannot write a marker itself, encoded or not.
+  const secret = Array.from(crypto.getRandomValues(new Uint32Array(2)), (part) => part.toString(36)).join("");
   return {
     markdown,
     headings: [],
@@ -36,17 +33,27 @@ export function createRenderSession(markdown: string): RenderSession {
     diagnostics: [],
     math: new Map(),
     slugger: new Slugger(),
-    mathPrefix,
+    mathPrefix: `__MDVIEW_KATEX_${secret}_`,
     nextMathIndex: 0,
-    headingMarkerPrefix,
-    sourceMarkerPrefix,
+    headingMarkerPrefix: `__MDVIEW_HEADING_${secret}_`,
+    sourceMarkerPrefix: `__MDVIEW_SOURCE_${secret}_`,
     sourceLines: []
   };
 }
 
 export function createRenderParser(session: RenderSession): Marked {
   const parser = new Marked({ async: false, breaks: true, gfm: true });
+  let repeatedDefinitions = 0;
   parser.use({
+    tokenizer: {
+      def(src) {
+        const token = Tokenizer.prototype.def.call(this, src);
+        // Marked drops a repeated link definition, which would shift the line
+        // number of everything after it. The first definition still wins.
+        if (token && this.lexer.tokens.links[token.tag]) token.tag += `\n${repeatedDefinitions++}`;
+        return token;
+      }
+    },
     hooks: { processAllTokens: (tokens) => preserveSourceLayout(tokens, session.sourceLines) },
     renderer: {
       ...createCodeRenderer(escapeAttribute),
@@ -57,10 +64,15 @@ export function createRenderParser(session: RenderSession): Marked {
         const task = token.task ? ` ${session.sourceMarkerPrefix}TASK` : "";
         return html.replace(/^<li>/, `<li class="${session.sourceMarkerPrefix}${line}${task}">`);
       },
+      image(token) {
+        // Marked pastes rendered markup from extensions into alt="", unescaped.
+        const text = token.tokens ? mathToSource(inlineTokenText(this.parser.parseInline(token.tokens)), session) : token.text;
+        return Renderer.prototype.image.call(this, { ...token, tokens: undefined, text: escapeAttribute(text) } as unknown as Tokens.Image);
+      },
       heading(token) {
         const level = token.depth as HeadingEntry["level"];
         const rendered = this.parser.parseInline(token.tokens);
-        const text = inlineTokenText(rendered);
+        const text = mathToSource(inlineTokenText(rendered), session);
         const id = session.slugger.slug(text);
         const ordinal = session.headings.length;
         session.headings.push({ id, text, level, ordinal });
@@ -119,6 +131,15 @@ export function createRenderParser(session: RenderSession): Marked {
   });
   parser.use(markedFootnote());
   return parser;
+}
+
+export function mathToSource(text: string, session: RenderSession): string {
+  if (!text.includes(session.mathPrefix)) return text;
+  return text.replace(mathPlaceholder(session), (placeholder) => session.math.get(placeholder)?.source ?? "");
+}
+
+export function mathPlaceholder(session: RenderSession): RegExp {
+  return new RegExp(`${session.mathPrefix}\\d+__`, "g");
 }
 
 export function escapeAttribute(value: string): string {

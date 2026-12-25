@@ -21,7 +21,11 @@ export type MarkdownDocument = {
   /** Disk modification time that `savedMarkdown` corresponds to. */
   modifiedMs: number | null;
   warning: string | null;
+  /** The file was not valid UTF-8, so `markdown` has replacement characters in it. */
+  lossy: boolean;
   dirty: boolean;
+  /** Changes whenever text is replaced by anything but typing, which resets the editor's undo history. */
+  revision: number;
 };
 
 export type MarkdownTab = MarkdownDocument & {
@@ -58,6 +62,8 @@ export type UpdateCheckResult =
   | {
       status: "available";
       version: string;
-      /** Downloads, installs, and restarts. Call only after unsaved work is safe. */
+      /** Each step runs once; calling it again continues. Installing or restarting ends the app, so check for unsaved work first. */
+      download: () => Promise<void>;
       install: () => Promise<void>;
+      restart: () => Promise<void>;
     };

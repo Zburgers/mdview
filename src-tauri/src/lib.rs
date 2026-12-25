@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -32,13 +33,14 @@ struct ReadFileResponse {
     modified_ms: Option<u64>,
 }
 
-/// Files requested before the first window could listen for them.
+/// Files requested while no window could listen for them.
 #[derive(Default)]
 struct OpenRequests(Mutex<OpenRequestState>);
 
 #[derive(Default)]
 struct OpenRequestState {
-    ready: bool,
+    /// Labels of windows whose page is listening. Files sent earlier would be lost.
+    ready: HashSet<String>,
     waiting: Vec<String>,
 }
 
@@ -438,12 +440,12 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
 
 /// Hands over every file requested so far. Later requests arrive as events.
 #[tauri::command]
-fn startup_open_files(requests: State<'_, OpenRequests>) -> Vec<String> {
+fn startup_open_files(window: WebviewWindow, requests: State<'_, OpenRequests>) -> Vec<String> {
     let mut requests = requests
         .0
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    requests.ready = true;
+    requests.ready.insert(window.label().to_string());
     std::mem::take(&mut requests.waiting)
 }
 
@@ -957,30 +959,34 @@ fn deliver_open_requests(app: &AppHandle, files: Vec<String>) {
     if files.is_empty() {
         return;
     }
-    {
-        let requests = app.state::<OpenRequests>();
-        let mut requests = requests
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !requests.ready {
-            requests.waiting.extend(files);
-            return;
+    let windows = window_preference(app);
+    let requests = app.state::<OpenRequests>();
+    let mut requests = requests
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let listening = windows
+        .iter()
+        .find(|window| requests.ready.contains(window.label()));
+    match listening {
+        Some(window) => {
+            let _ = app.emit_to(window.label(), "cli-open-files", files);
         }
-    }
-    if let Some(window) = preferred_window(app) {
-        let _ = app.emit_to(window.label(), "cli-open-files", files);
+        // The next window to finish loading picks these up.
+        None => requests.waiting.extend(files),
     }
 }
 
-fn preferred_window(app: &AppHandle) -> Option<WebviewWindow> {
-    let windows = app.webview_windows();
+/// Open windows, best place for a new document first.
+fn window_preference(app: &AppHandle) -> Vec<WebviewWindow> {
+    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    windows.sort_by_key(|window| {
+        (
+            !window.is_focused().unwrap_or(false),
+            window.label() != "main",
+        )
+    });
     windows
-        .values()
-        .find(|window| window.is_focused().unwrap_or(false))
-        .or_else(|| windows.get("main"))
-        .or_else(|| windows.values().next())
-        .cloned()
 }
 
 pub fn run() {
@@ -990,7 +996,7 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             deliver_open_requests(app, cli_file_arguments(args, Some(Path::new(&cwd))));
-            if let Some(window) = preferred_window(app) {
+            if let Some(window) = window_preference(app).first() {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
@@ -999,7 +1005,7 @@ pub fn run() {
 
     let startup_directory = std::env::current_dir().ok();
     let requests = OpenRequests(Mutex::new(OpenRequestState {
-        ready: false,
+        ready: HashSet::new(),
         waiting: cli_file_arguments(std::env::args_os().skip(1), startup_directory.as_deref()),
     }));
 

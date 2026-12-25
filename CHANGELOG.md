@@ -31,28 +31,34 @@ _A redesigned interface, plus fixes for text that was cut off, dropped, or drawn
 - `==Highlights==` disappeared as soon as a document opened.
 - Important and Caution callouts looked the same as Tip and Warning.
 - The preview flickered, lost its place, and redrew every diagram on each keystroke.
-- In a file that starts with a blank line, ticking a checkbox could change the line above it.
+- Ticking a checkbox could change the wrong line in files that start with a blank line or define the same link twice.
 - Printing from Source view could give blank pages, and dark themes printed dark. Paper output is now always light, and headings stay with their diagrams.
 
 ### Fixed: files and tabs
 - On Windows, preferences and recent files were saved only the first time. Every later change was lost when the app closed.
 - Saving changed Windows line endings to Unix ones. Line endings and byte-order marks are now kept.
-- Saving could silently overwrite changes made by another program.
+- Saving or ticking a checkbox could silently overwrite changes made by another program. mdview now asks first.
+- On Linux, saving a new file as "notes" could silently replace an existing "notes.md".
 - Ticking a checkbox also saved other unsaved edits.
-- Installing an update could restart the app and lose unsaved files.
+- Saving a file that is not UTF-8 destroyed its accented characters without a warning.
+- Installing an update could restart the app and lose unsaved files, including those in other windows.
+- An image pasted just before switching tabs could be linked in the wrong document.
 - Opening several files at once kept only the last one.
 - Error messages hid the real reason, and missing recent files did nothing when clicked.
-- Undo and Redo did nothing on Linux.
+- Undo and Redo did nothing on Linux, and could duplicate text after a checkbox was ticked.
+- Tab replaced several selected lines with two spaces. It now indents them.
 
 ### Fixed: desktop
 - "Open With" and file-manager launches now accept several files, `file://` addresses, and names with spaces.
 - Dropped files and links opened in every window instead of the one you used.
 - The task switcher now shows the document name.
 - New windows fit the screen instead of opening partly outside a small display.
+- Print now works on macOS.
 - The app icon is redrawn from one vector source at every size.
 
 ### Security
 - A document can no longer reuse the app's own styles to imitate its dialogs.
+- A crafted math formula could place styled content over the whole window and load a remote image. Scripts were always blocked.
 - Wikilinks no longer open files from the folder the app was started in.
 - The web page's permission to create arbitrary windows was removed.
 

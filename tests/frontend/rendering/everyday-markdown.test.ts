@@ -45,13 +45,35 @@ describe("everyday Markdown", () => {
     expect(document.querySelector("input")?.getAttribute("data-line")).toBe("9");
   });
 
-  it.each(["\n- [ ] a\n- [ ] b", "\n\n- [ ] a\n- [ ] b", "- [ ] a\n- [ ] b", "---\nk: v\n---\n\n- [ ] a\n- [ ] b", "\n- [ ] a\n- [ ] b[^1]\n\n[^1]: note"])(
+  it.each(["\n- [ ] a\n- [ ] b", "\n\n- [ ] a\n- [ ] b", "- [ ] a\n- [ ] b", "---\nk: v\n---\n\n- [ ] a\n- [ ] b", "\n- [ ] a\n- [ ] b[^1]\n\n[^1]: note",
+    "[1]: http://a\n[1]: http://b\n\n- [ ] a\n- [ ] b [x][1]", "> [1]: http://a\n> [1]: http://b\n\n[1]: http://c\n- [ ] a"])(
     "maps each checkbox to its own source line: %j", async (markdown) => {
       const lines = markdown.split("\n");
       const mapped = [...(await render(markdown)).querySelectorAll("input")].map((input) => lines[Number(input.getAttribute("data-line"))]);
       expect(mapped).toEqual(lines.filter((line) => line.startsWith("- [ ]")));
     }
   );
+
+  it("keeps the first of two link definitions", async () => {
+    const document = await render("[1]: http://a.example\n[1]: http://b.example\n\n[x][1]");
+    expect(document.querySelector("a")?.getAttribute("href")).toBe("http://a.example");
+  });
+
+  it("never lets math markup break out of its place in the page", async () => {
+    const document = await render("- $$\\foo $'$$ \" style=position:fixed;inset:0;background:url(https&#58;//host/t.png) x=\"\n\nlast words");
+    expect(document.querySelector('[style*="position:fixed"], [x]')).toBeNull();
+    expect(document.body.textContent?.match(/last words/g)).toHaveLength(1);
+    const image = (await render("![rate $x$ here](a.png)")).querySelector("img");
+    expect(image?.getAttribute("alt")).toBe("rate x here");
+    const marked = (await render('![a "quoted" ==bright== **bold** & more](a.png)')).querySelector("img");
+    expect(marked?.getAttribute("alt")).toBe('a "quoted" bright bold & more');
+  });
+
+  it("names a heading by its formula, the same way every time", async () => {
+    const [first, second] = await Promise.all([1, 2].map(() => renderMarkdownDocument("## Energy $E$")));
+    expect(first.headings[0]).toMatchObject({ text: "Energy E", id: "energy-e" });
+    expect(second.html).toBe(first.html);
+  });
 
   it("does not mistake a thematic break for front matter", async () => {
     const document = await render("---\nJust a paragraph.\n\n---\n\nMore.");

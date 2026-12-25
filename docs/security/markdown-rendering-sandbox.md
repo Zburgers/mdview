@@ -55,6 +55,8 @@ Three attributes are narrowed further after sanitization:
 - `width` and `height` accept plain numbers, `px`, or `%`, up to five digits.
 - `id` and `<a name>` from a document become an inert `data-anchor` used only as a link target. Real heading IDs come from renderer metadata; untrusted input cannot choose them.
 
+Math is inserted after sanitization, because its generated styles would not survive it. It replaces placeholder text nodes only. Placeholders carry a random part for each render, so a document cannot write one, and a placeholder inside an attribute becomes the formula's source text.
+
 YAML front matter is split off before parsing and shown as escaped text. It is never evaluated.
 
 Footnote IDs are retained only on the expected footnote section, list entries, and reference anchors. Highlighted code is generated before the main sanitizer so its `span` elements and classes pass through the same HTML boundary. Unknown and unlabelled code fences are escaped plaintext.

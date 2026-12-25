@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../../src/App";
 import { defaultSettings } from "../../../src/lib/defaults";
@@ -81,7 +81,7 @@ vi.mock("../../../src/components/Preview", () => ({
       {html.includes("[[Target]]") ? (
         <button type="button" onClick={() => onOpenWikilink?.("Target")}>Open test wikilink</button>
       ) : null}
-      {html.includes("1. [ ] ordered task") ? (
+      {/1\. \[[ x]\] /.test(html) ? (
         <button type="button" onClick={() => onToggleTask?.(0)}>Toggle test task</button>
       ) : null}
       {html.includes("[Guide](../guide.md#Install)") ? (
@@ -131,7 +131,8 @@ function makeOversizedFile(name: string, type: string) {
 describe("App desktop layout", () => {
   beforeEach(() => {
     vi.mocked(checkForUpdates).mockClear();
-    vi.mocked(writeMarkdownFile).mockClear();
+    vi.mocked(writeMarkdownFile).mockReset();
+    vi.mocked(readMarkdownFile).mockReset();
     renderMarkdownDocumentMock.mockReset();
     renderMarkdownDocumentMock.mockImplementation(async (markdown: string) => ({
       html: `<p>${markdown}</p>`, headings: [], resources: [], diagnostics: []
@@ -380,7 +381,7 @@ describe("App desktop layout", () => {
     fireEvent.change(source, { target: { value: "1. [ ] ordered task" } });
     fireEvent.click(await screen.findByRole("button", { name: "Toggle test task" }));
 
-    await waitFor(() => expect(source).toHaveValue("1. [x] ordered task"));
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("1. [x] ordered task"));
     expect(screen.getByRole("tab", { name: "Untitled unsaved" })).toBeInTheDocument();
   });
 
@@ -725,6 +726,7 @@ describe("App desktop layout", () => {
     const source = await screen.findByLabelText("Markdown source");
     fireEvent.change(source, { target: { value: "# Saved snapshot" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writeMarkdownFile).toHaveBeenCalledWith("/tmp/example.md", "# Saved snapshot"));
     fireEvent.change(source, { target: { value: "# Newer edits" } });
     finishWrite("/tmp/example.md");
 
@@ -881,8 +883,8 @@ describe("App desktop layout", () => {
   });
 
   it("does not install an update while files are unsaved", async () => {
-    const install = vi.fn(() => Promise.resolve());
-    vi.mocked(checkForUpdates).mockResolvedValue({ status: "available", version: "9.9.9", install });
+    const [download, install, restart] = [vi.fn(async () => {}), vi.fn(async () => {}), vi.fn(async () => {})];
+    vi.mocked(checkForUpdates).mockResolvedValue({ status: "available", version: "9.9.9", download, install, restart });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
     fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "draft" } });
@@ -892,7 +894,142 @@ describe("App desktop layout", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Install and restart" }));
 
     expect(await screen.findByText(/Save or close your unsaved files first/)).toBeInTheDocument();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("stops an update when text is typed while it downloads, and continues later", async () => {
+    let finishDownload!: () => void;
+    const download = vi.fn(() => new Promise<void>((resolve) => { finishDownload = resolve; }));
+    const [install, restart] = [vi.fn(async () => {}), vi.fn(async () => {})];
+    vi.mocked(checkForUpdates).mockResolvedValue({ status: "available", version: "9.9.9", download, install, restart });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install and restart" }));
+    await waitFor(() => expect(download).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("Markdown source"), { target: { value: "typed meanwhile" } });
+    finishDownload();
+
+    expect(await screen.findByText(/Save or close your unsaved files first/)).toBeInTheDocument();
     expect(install).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Markdown source"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+    finishDownload();
+    await waitFor(() => expect(restart).toHaveBeenCalledOnce());
+  });
+
+  it("asks before adding .md would replace an existing file", async () => {
+    vi.mocked(saveMarkdownDialog).mockResolvedValue("/tmp/notes");
+    vi.mocked(fileModifiedMs).mockImplementation(async (path) => path === "/tmp/notes.md" ? 5 : null);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New Markdown File" }));
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "new text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Replace this file?" });
+    expect(dialog).toHaveTextContent("notes.md already exists");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(writeMarkdownFile).not.toHaveBeenCalled();
+
+    vi.mocked(fileModifiedMs).mockResolvedValue(null);
+    vi.mocked(writeMarkdownFile).mockResolvedValue("/tmp/notes.md");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writeMarkdownFile).toHaveBeenCalledWith("/tmp/notes.md", "new text"));
+  });
+
+  it("asks before a ticked checkbox replaces another program's version", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "1. [ ] task", lossy: false, modifiedMs: 1 });
+    vi.mocked(fileModifiedMs).mockResolvedValue(1);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    await screen.findByRole("tab", { name: "example.md" });
+    vi.mocked(fileModifiedMs).mockResolvedValue(2);
+    fireEvent.click(await screen.findByRole("button", { name: "Toggle test task" }));
+
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "File changed on disk" })).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(writeMarkdownFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "example.md unsaved" })).toBeInTheDocument();
+  });
+
+  it("saves every tick, also while an earlier one is still being written", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "1. [ ] task", lossy: false });
+    const finish: Array<() => void> = [];
+    vi.mocked(writeMarkdownFile).mockImplementation((path) => new Promise((resolve) => finish.push(() => resolve(path))));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    await screen.findByRole("tab", { name: "example.md" });
+    const box = await screen.findByRole("button", { name: "Toggle test task" });
+    fireEvent.click(box);
+    await waitFor(() => expect(finish).toHaveLength(1));
+    fireEvent.click(box);
+    finish[0]();
+    await waitFor(() => expect(finish).toHaveLength(2));
+    finish[1]();
+
+    await waitFor(() => expect(screen.getByRole("tab", { name: "example.md" })).toBeInTheDocument());
+    expect(vi.mocked(writeMarkdownFile).mock.calls.map((call) => call[1])).toEqual(["1. [x] task", "1. [ ] task"]);
+  });
+
+  it("does not write a file with unreadable characters unless told to", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(readMarkdownFile).mockResolvedValue({ path: "/tmp/example.md", contents: "1. [ ] caf\uFFFD", lossy: true });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    await screen.findByRole("tab", { name: "example.md" });
+    fireEvent.click(await screen.findByRole("button", { name: "Toggle test task" }));
+    await screen.findByRole("tab", { name: "example.md unsaved" });
+    expect(writeMarkdownFile).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Some characters will be lost" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Anyway" }));
+    await waitFor(() => expect(writeMarkdownFile).toHaveBeenCalledOnce());
+  });
+
+  it("keeps text typed while a changed file is being read again", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    vi.mocked(fileModifiedMs).mockResolvedValue(1);
+    vi.mocked(readMarkdownFile).mockResolvedValueOnce({ path: "/tmp/example.md", contents: "# One", lossy: false, modifiedMs: 1 });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    await waitFor(() => expect(screen.getByLabelText("Markdown source")).toHaveValue("# One"));
+    let finishRead!: () => void;
+    vi.mocked(readMarkdownFile).mockReturnValue(new Promise((resolve) => {
+      finishRead = () => resolve({ path: "/tmp/example.md", contents: "# Two", lossy: false, modifiedMs: 2 });
+    }));
+    vi.mocked(readMarkdownFile).mockClear();
+    vi.mocked(fileModifiedMs).mockResolvedValue(2);
+    fireEvent.focus(window);
+    await waitFor(() => expect(readMarkdownFile).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("Markdown source"), { target: { value: "# Mine" } });
+    await act(async () => finishRead());
+
+    expect(screen.getByLabelText("Markdown source")).toHaveValue("# Mine");
+  });
+
+  it("does not close the window when Cancel is pressed during the save", async () => {
+    vi.mocked(openMarkdownDialog).mockResolvedValue("/tmp/example.md");
+    let finishWrite!: () => void;
+    vi.mocked(writeMarkdownFile).mockReturnValue(new Promise((resolve) => { finishWrite = () => resolve("/tmp/example.md"); }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Markdown File" }));
+    const tab = await screen.findByRole("tab", { name: "example.md" });
+    fireEvent.change(await screen.findByLabelText("Markdown source"), { target: { value: "edited" } });
+    fireEvent.click(within(tab.parentElement as HTMLElement).getByRole("button", { name: /^Close example\.md/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Save changes?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writeMarkdownFile).toHaveBeenCalled());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await act(async () => finishWrite());
+
+    expect(screen.getByRole("tab", { name: "example.md" })).toBeInTheDocument();
   });
 
   it("checks for updates from settings and reports the current version", async () => {

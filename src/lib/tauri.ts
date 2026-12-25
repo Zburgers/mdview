@@ -116,17 +116,22 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   return {
     status: "available",
     version: available.version,
-    install: async () => {
-      try {
-        await available.downloadAndInstall();
-      } catch (cause: unknown) {
-        throw new Error(`Could not install mdview ${available.version}: ${errorMessage(cause, "unknown error")}`);
-      }
-      try {
-        await relaunch();
-      } catch (cause: unknown) {
-        throw new Error(`Update ${available.version} installed, but mdview could not restart: ${errorMessage(cause, "unknown error")}`);
-      }
+    download: once(() => available.download(), `Could not download mdview ${available.version}`),
+    install: once(() => available.install(), `Could not install mdview ${available.version}`),
+    restart: once(relaunch, `Update ${available.version} installed, but mdview could not restart`)
+  };
+}
+
+/** Runs a step until it succeeds once, so a paused update can continue where it stopped. */
+function once(step: () => Promise<void>, failure: string): () => Promise<void> {
+  let done = false;
+  return async () => {
+    if (done) return;
+    try {
+      await step();
+      done = true;
+    } catch (cause: unknown) {
+      throw new Error(`${failure}: ${errorMessage(cause, "unknown error")}`);
     }
   };
 }

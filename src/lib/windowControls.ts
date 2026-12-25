@@ -1,4 +1,4 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 
 export type ResizeDirection =
   | "East" | "North" | "NorthEast" | "NorthWest"
@@ -29,6 +29,10 @@ export async function startWindowResize(direction: ResizeDirection) {
 
 export async function requestWindowClose() {
   await getCurrentWindow().close();
+}
+
+export async function hasOtherWindows(): Promise<boolean> {
+  return (await getAllWindows()).length > 1;
 }
 
 export async function setWindowTitle(title: string) {

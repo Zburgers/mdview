@@ -10,7 +10,7 @@ export type PreferencesSection = "appearance" | "reading" | "editor" | "privacy"
 export type UpdateState =
   | { status: "idle" | "checking" }
   | { status: "message"; text: string }
-  | { status: "available"; version: string; installing: boolean };
+  | { status: "available"; version: string; installing: boolean; note?: string };
 
 type PreferencesDialogProps = {
   settings: AppSettings;
@@ -169,7 +169,7 @@ function About({ version, update, onCheckForUpdates, onInstallUpdate, onOpenRele
           <span aria-live="polite" className="setting-detail">
             {update.status === "checking" ? "Checking for updates..."
               : update.status === "message" ? update.text
-                : update.status === "available" ? (update.installing ? `Installing ${update.version}...` : `Version ${update.version} is available.`)
+                : update.status === "available" ? (update.installing ? `Installing ${update.version}...` : update.note ?? `Version ${update.version} is available.`)
                   : "Looks for the latest signed GitHub release"}
           </span>
         </div>

@@ -6,9 +6,9 @@ const allowedDataImagePattern =
 // Raw HTML may only use classes the renderer itself emits. Otherwise a document
 // could borrow the app's own dialog or toolbar styling to imitate its interface.
 const rendererClassPattern =
-  /^(?:__MDVIEW_|hljs(?:$|-)|language-|callout(?:$|-)|math-(?:inline|block)$|footnote|front-matter$|markdown-blank-line$|task-list-item$|wikilink$|sr-only$|[a-z]+_{1,2}$)/;
+  /^(?:hljs(?:$|-)|language-|callout(?:$|-)|math-(?:inline|block)$|footnote|front-matter$|markdown-blank-line$|task-list-item$|wikilink$|sr-only$|[a-z]+_{1,2}$)/;
 
-export function sanitizeMarkdownHtml(html: string): string {
+export function sanitizeMarkdownHtml(html: string, markerPrefixes: readonly string[] = []): string {
   const sanitized = DOMPurify.sanitize(keepNamedAnchors(html), {
     ALLOWED_TAGS: [
       "a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "col", "colgroup", "dd", "del", "details", "dfn",
@@ -33,7 +33,7 @@ export function sanitizeMarkdownHtml(html: string): string {
   });
   document.querySelectorAll("[class]").forEach((element) => {
     for (const name of Array.from(element.classList)) {
-      if (!rendererClassPattern.test(name)) element.classList.remove(name);
+      if (!rendererClassPattern.test(name) && !markerPrefixes.some((prefix) => name.startsWith(prefix))) element.classList.remove(name);
     }
     if (element.classList.length === 0) element.removeAttribute("class");
   });
