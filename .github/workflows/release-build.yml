@@ -89,6 +89,9 @@ jobs:
       - name: Run cargo clippy -- -D warnings
         working-directory: src-tauri
         run: cargo clippy -- -D warnings
+      - name: Run cargo test
+        working-directory: src-tauri
+        run: cargo test
 
   bundle:
     name: Bundle ${{ matrix.platform }}
@@ -156,6 +159,9 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Run Rust tests on this platform
+        working-directory: src-tauri
+        run: cargo test
       - name: Record updater target
         if: matrix.platform == 'macos'
         shell: bash

@@ -833,8 +833,9 @@ fn write_settings_atomically(path: &Path, contents: &[u8]) -> Result<(), String>
         if path.exists() {
             fs::copy(path, &backup_path)
                 .map_err(|error| format!("Could not create settings backup: {error}"))?;
+            // Windows refuses to flush a file that was opened only for reading.
             OpenOptions::new()
-                .read(true)
+                .write(true)
                 .open(&backup_path)
                 .and_then(|file| file.sync_all())
                 .map_err(|error| format!("Could not flush settings backup: {error}"))?;
