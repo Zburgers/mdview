@@ -25,7 +25,8 @@ depend on the current view or theme.
 - `lib.rs` reads and writes the selected files, authorizes local links and images,
   persists settings, and delivers files opened from the desktop to one window.
 - `linux_frame.rs` keeps the native frame on Wayland, so the compositor supplies
-  shadow, corners, and resizing while the app draws its own title bar.
+  shadow, corners, and resizing while the app draws its own title bar. On X11 the
+  window stays plain and opaque.
 
 ## Security model
 

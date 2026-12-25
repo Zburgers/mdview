@@ -35,6 +35,7 @@ _A redesigned interface, plus fixes for text that was cut off, dropped, or drawn
 - Printing from Source view could give blank pages, and dark themes printed dark. Paper output is now always light, and headings stay with their diagrams.
 
 ### Fixed: files and tabs
+- On Windows, preferences and recent files were saved only the first time. Every later change was lost when the app closed.
 - Saving changed Windows line endings to Unix ones. Line endings and byte-order marks are now kept.
 - Saving could silently overwrite changes made by another program.
 - Ticking a checkbox also saved other unsaved edits.
@@ -47,6 +48,7 @@ _A redesigned interface, plus fixes for text that was cut off, dropped, or drawn
 - "Open With" and file-manager launches now accept several files, `file://` addresses, and names with spaces.
 - Dropped files and links opened in every window instead of the one you used.
 - The task switcher now shows the document name.
+- New windows fit the screen instead of opening partly outside a small display.
 - The app icon is redrawn from one vector source at every size.
 
 ### Security
@@ -55,7 +57,7 @@ _A redesigned interface, plus fixes for text that was cut off, dropped, or drawn
 - The web page's permission to create arbitrary windows was removed.
 
 ### Known limits
-- Windows and macOS packages are built and tested by automation, but nobody has used this version by hand on those systems yet.
+- Automation builds and opens the app on Windows and macOS, but nobody has used this version by hand on those systems yet.
 - macOS packages are not notarized. The first launch has to be allowed in System Settings, under Privacy & Security.
 
 ## [1.3.0]

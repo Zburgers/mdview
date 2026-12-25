@@ -53,7 +53,7 @@ the source must change after tagging, use the next patch version.
 
 Windows installers use the embedded WebView2 bootstrapper. File associations are
 declared for Markdown and plain text documents in `src-tauri/tauri.conf.json`.
-Linux bundles also ship `src-tauri/packaging/linux/mdview.appdata.xml`
+Linux bundles also ship `src-tauri/packaging/linux/dev.zburgers.mdview.metainfo.xml`
 as AppStream metadata, and `scripts/build-linux-bundles.sh` handles the
 generated desktop-entry patch needed for AppImage packaging on the current host.
 

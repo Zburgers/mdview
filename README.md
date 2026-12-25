@@ -81,7 +81,7 @@ Use Cmd instead of Ctrl on macOS. The full list is under Help, Keyboard Shortcut
 | Print or export PDF | Ctrl+P |
 | Menu bar | F10 |
 
-![The View menu](docs/screenshots/menus.png)
+![Themes in Preferences](docs/screenshots/themes.png)
 
 ## Development
 
@@ -144,8 +144,9 @@ installer, and publishes the release. The steps are in
 - Only documents that are open are watched for changes. There is no folder view.
 - On Linux the window uses its native frame on Wayland. On X11 mdview draws a
   plain frame without a shadow.
-- Automation builds and tests the Windows and macOS packages. Version 1.3.1 has
-  not been used by hand on those systems.
+- On macOS, mdview draws its own menus and window buttons inside the window.
+- Automation builds the Windows and macOS packages, runs the tests there, and
+  opens the app. Nobody has used version 1.3.1 by hand on those systems yet.
 
 The [roadmap](docs/wiki/Roadmap.md) lists what may come next.
 
