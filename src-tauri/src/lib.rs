@@ -3,9 +3,16 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+    time::UNIX_EPOCH,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[cfg(target_os = "linux")]
+mod linux_frame;
 
 static NEXT_MARKDOWN_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -17,10 +24,22 @@ const ALLOWED_ATTACHMENT_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReadFileResponse {
     path: String,
     contents: String,
     lossy: bool,
+    modified_ms: Option<u64>,
+}
+
+/// Files requested before the first window could listen for them.
+#[derive(Default)]
+struct OpenRequests(Mutex<OpenRequestState>);
+
+#[derive(Default)]
+struct OpenRequestState {
+    ready: bool,
+    waiting: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +51,12 @@ struct AppSettings {
     sync_scroll: bool,
     trusted_html: bool,
     allow_remote_images: bool,
+    word_wrap: bool,
+    code_wrap: bool,
+    page_width: String,
+    document_zoom: f64,
+    interface_size: String,
+    outline_open: bool,
 }
 
 impl Default for AppSettings {
@@ -43,11 +68,19 @@ impl Default for AppSettings {
             sync_scroll: true,
             trusted_html: false,
             allow_remote_images: false,
+            word_wrap: true,
+            code_wrap: true,
+            page_width: "standard".to_string(),
+            document_zoom: 100.0,
+            interface_size: "default".to_string(),
+            outline_open: false,
         }
     }
 }
 
-#[tauri::command]
+// Commands marked `async` run off the main thread. Reading from a slow network
+// mount would otherwise freeze the whole window.
+#[tauri::command(async)]
 fn read_markdown_file(path: String) -> Result<ReadFileResponse, String> {
     let path_buf = normalize_user_file_path(&path)?;
     ensure_markdown_like(&path_buf)?;
@@ -67,7 +100,23 @@ fn read_markdown_file(path: String) -> Result<ReadFileResponse, String> {
         path: path_buf.to_string_lossy().to_string(),
         contents,
         lossy,
+        modified_ms: modified_ms(&metadata),
     })
+}
+
+fn modified_ms(metadata: &fs::Metadata) -> Option<u64> {
+    let elapsed = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
+}
+
+/// Lets the interface notice edits made by other programs. Only documents the
+/// app could open can be inspected, and only their modification time is returned.
+#[tauri::command(async)]
+fn file_modified_ms(path: String) -> Option<u64> {
+    let path = normalize_user_file_path(&path).ok()?;
+    ensure_markdown_like(&path).ok()?;
+    let metadata = fs::metadata(path).ok()?;
+    metadata.is_file().then(|| modified_ms(&metadata)).flatten()
 }
 
 fn read_bounded(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -82,7 +131,7 @@ fn read_bounded(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn allow_markdown_image(
     app: AppHandle,
     markdown_path: String,
@@ -98,7 +147,7 @@ fn allow_markdown_image(
         .ok_or_else(|| "Local image path is not valid UTF-8.".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resolve_markdown_link_target(
     markdown_path: String,
     relative_path: String,
@@ -229,7 +278,7 @@ fn paths_alias(left: &Path, right: &Path) -> Result<bool, String> {
     Ok(path_identity(left)? == path_identity(right)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn paths_alias_command(path: String, other_paths: Vec<String>) -> Result<bool, String> {
     let path = normalize_user_file_path(&path)?;
     for other in other_paths {
@@ -387,9 +436,50 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     save_settings_to_path(&settings_path(&app), &settings)
 }
 
+/// Hands over every file requested so far. Later requests arrive as events.
 #[tauri::command]
-fn startup_open_file() -> Option<String> {
-    cli_file_argument(std::env::args_os().skip(1), None)
+fn startup_open_files(requests: State<'_, OpenRequests>) -> Vec<String> {
+    let mut requests = requests
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    requests.ready = true;
+    std::mem::take(&mut requests.waiting)
+}
+
+/// Opens a document in its own window, built from the same configuration as the
+/// first one so every window gets the same native frame.
+#[tauri::command(async)]
+fn open_document_window(app: AppHandle, path: String) -> Result<(), String> {
+    ensure_markdown_like(Path::new(&path))?;
+    static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(1);
+    let label = format!("mdview-{}", NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed));
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or_else(|| "The window configuration is missing.".to_string())?;
+    config.label = label;
+    let query: String = tauri::Url::parse_with_params("app://localhost/", [("file", path)])
+        .map_err(|error| format!("Could not describe the document window: {error}"))?
+        .query()
+        .unwrap_or_default()
+        .to_string();
+    config.url = WebviewUrl::App(format!("index.html?{query}").into());
+    let window = WebviewWindowBuilder::from_config(&app, &config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| format!("Could not open a new window: {error}"))?;
+    prepare_window(&window);
+    Ok(())
+}
+
+fn prepare_window(window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    linux_frame::apply(window);
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
 }
 
 #[tauri::command]
@@ -815,30 +905,64 @@ fn sync_settings_directory(path: &Path) {
     }
 }
 
-fn cli_file_argument<I, S>(args: I, cwd: Option<&Path>) -> Option<String>
+/// Collects every document named on a command line. File managers may pass
+/// `file://` URIs instead of paths, and may pass several at once.
+fn cli_file_arguments<I, S>(args: I, cwd: Option<&Path>) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
 {
-    args.into_iter().map(Into::into).find_map(|arg| {
-        let arg = PathBuf::from(arg);
-        let raw = arg.to_string_lossy();
-        if raw.starts_with("--") {
-            return None;
+    args.into_iter()
+        .filter_map(|arg| {
+            let arg = PathBuf::from(arg.into());
+            let raw = arg.to_string_lossy();
+            if raw.starts_with("--") {
+                return None;
+            }
+            let path = if raw.starts_with("file:") {
+                tauri::Url::parse(&raw).ok()?.to_file_path().ok()?
+            } else {
+                arg
+            };
+            let candidate = match cwd {
+                Some(cwd) if path.is_relative() => cwd.join(path),
+                _ => path,
+            };
+            ensure_markdown_like(&candidate).ok()?;
+            Some(candidate.to_string_lossy().to_string())
+        })
+        .collect()
+}
+
+/// Sends files to one window, or keeps them until the first window asks.
+fn deliver_open_requests(app: &AppHandle, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    {
+        let requests = app.state::<OpenRequests>();
+        let mut requests = requests
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !requests.ready {
+            requests.waiting.extend(files);
+            return;
         }
+    }
+    if let Some(window) = preferred_window(app) {
+        let _ = app.emit_to(window.label(), "cli-open-files", files);
+    }
+}
 
-        let candidate = if arg.is_absolute() {
-            arg
-        } else if let Some(cwd) = cwd {
-            cwd.join(arg)
-        } else {
-            arg
-        };
-
-        ensure_markdown_like(&candidate)
-            .ok()
-            .map(|_| candidate.to_string_lossy().to_string())
-    })
+fn preferred_window(app: &AppHandle) -> Option<WebviewWindow> {
+    let windows = app.webview_windows();
+    windows
+        .values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .or_else(|| windows.get("main"))
+        .or_else(|| windows.values().next())
+        .cloned()
 }
 
 pub fn run() {
@@ -847,35 +971,56 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if let Some(file_path) = cli_file_argument(args, Some(Path::new(&cwd))) {
-                let _ = app.emit("cli-open-file", file_path);
-            }
-
-            if let Some(window) = app.get_webview_window("main") {
+            deliver_open_requests(app, cli_file_arguments(args, Some(Path::new(&cwd))));
+            if let Some(window) = preferred_window(app) {
+                let _ = window.unminimize();
                 let _ = window.set_focus();
             }
         }));
     }
 
+    let startup_directory = std::env::current_dir().ok();
+    let requests = OpenRequests(Mutex::new(OpenRequestState {
+        ready: false,
+        waiting: cli_file_arguments(std::env::args_os().skip(1), startup_directory.as_deref()),
+    }));
+
     builder
+        .manage(requests)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                prepare_window(&window);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             read_markdown_file,
+            file_modified_ms,
             allow_markdown_image,
             resolve_markdown_link_target,
             write_markdown_file,
             paths_alias_command,
             load_settings,
             save_settings,
-            startup_open_file,
+            startup_open_files,
+            open_document_window,
             copy_attachment,
             write_attachment_bytes
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running mdview");
+        .build(tauri::generate_context!())
+        .expect("error while building mdview")
+        .run(|_app, _event| {
+            // Finder delivers "Open With" as an event instead of an argument.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                let files = urls.iter().map(|url| url.to_string());
+                deliver_open_requests(_app, cli_file_arguments(files, None));
+            }
+        });
 }
 
 #[cfg(test)]
@@ -914,6 +1059,68 @@ mod tests {
             theme: theme.to_string(),
             ..AppSettings::default()
         }
+    }
+
+    #[test]
+    fn command_line_accepts_paths_uris_and_several_files() {
+        let cwd = Path::new("/work/notes");
+        let files = cli_file_arguments(
+            [
+                "/usr/bin/mdview",
+                "--flag",
+                "relative.md",
+                "/abs/one.markdown",
+                "file:///abs/two%20words.md",
+                "file:///abs/picture.png",
+            ],
+            Some(cwd),
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            files,
+            [
+                "/work/notes/relative.md",
+                "/abs/one.markdown",
+                "/abs/two words.md"
+            ]
+        );
+        #[cfg(not(unix))]
+        assert!(files.iter().any(|file| file.ends_with("relative.md")));
+    }
+
+    #[test]
+    fn modification_time_is_reported_only_for_openable_documents() {
+        let directory = TestDirectory::new();
+        let document = directory.0.join("notes.md");
+        let other = directory.0.join("secret.key");
+        fs::write(&document, "# Notes").expect("write document");
+        fs::write(&other, "secret").expect("write other file");
+
+        let read = read_markdown_file(document.to_string_lossy().to_string()).expect("read");
+        assert!(read.modified_ms.is_some());
+        assert_eq!(
+            file_modified_ms(document.to_string_lossy().to_string()),
+            read.modified_ms
+        );
+        assert_eq!(file_modified_ms(other.to_string_lossy().to_string()), None);
+        assert_eq!(
+            file_modified_ms(directory.0.join("gone.md").to_string_lossy().to_string()),
+            None
+        );
+    }
+
+    #[test]
+    fn settings_from_an_older_version_gain_new_defaults() {
+        let directory = TestDirectory::new();
+        let path = directory.settings_path();
+        fs::write(&path, r#"{"theme":"dark","recentFiles":["/a.md"]}"#).expect("write settings");
+
+        let loaded = load_settings_from_path(&path);
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.recent_files, ["/a.md"]);
+        assert!(loaded.word_wrap && loaded.code_wrap);
+        assert_eq!(loaded.document_zoom, 100.0);
+        assert_eq!(loaded.page_width, "standard");
     }
 
     #[test]
