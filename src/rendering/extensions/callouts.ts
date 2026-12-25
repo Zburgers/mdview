@@ -5,10 +5,12 @@ const calloutTypes: Record<string, string> = {
   abstract: "abstract", summary: "abstract", tldr: "abstract",
   info: "info",
   todo: "todo",
-  tip: "tip", hint: "tip", important: "tip",
+  tip: "tip", hint: "tip",
+  important: "important",
   success: "success", check: "success", done: "success",
   question: "question", help: "question", faq: "question",
-  warning: "warning", caution: "warning", attention: "warning",
+  warning: "warning", attention: "warning",
+  caution: "caution",
   failure: "failure", fail: "failure", missing: "failure",
   danger: "danger", error: "danger",
   bug: "bug",
@@ -46,7 +48,7 @@ export function createCalloutExtension(escapeAttribute: (value: string) => strin
         raw: match[0],
         calloutType,
         fold: match[2] || "",
-        title: match[3]?.trim() || originalType,
+        title: match[3]?.trim() || originalType.charAt(0).toUpperCase() + originalType.slice(1),
         tokens: bodyTokens
       };
     },

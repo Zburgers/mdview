@@ -148,7 +148,7 @@ export function promoteStandaloneMermaid(markdown: string, sourceLines?: number[
       index += 1;
       continue;
     }
-    if (isMermaidStart(line) && startsAtBlockBoundary(output)) {
+    if (isMermaidStart(line, lines[index + 1]) && startsAtBlockBoundary(output)) {
       const block: string[] = [];
       const start = index;
       while (index < lines.length && lines[index].trim() !== "") block.push(lines[index++]);
@@ -179,8 +179,17 @@ function slugifyWikilink(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-function isMermaidStart(line: string): boolean {
-  return /^ {0,3}(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap|timeline|gitGraph)\b/.test(line);
+// A bare keyword such as "graph" or "timeline" is also ordinary prose, so a
+// diagram needs its real opening line, not just a matching first word.
+const mermaidOpenings = [
+  /^ {0,3}(?:graph|flowchart)(?:-elk)?[ \t]+(?:TB|TD|BT|RL|LR)\b/,
+  /^ {0,3}(?:sequenceDiagram|classDiagram(?:-v2)?|stateDiagram(?:-v2)?|erDiagram|journey|gantt|mindmap|timeline)[ \t]*$/,
+  /^ {0,3}gitGraph(?:[ \t]+(?:LR|TB|BT))?[ \t]*:?[ \t]*$/,
+  /^ {0,3}pie(?:[ \t]+showData)?(?:[ \t]+title\b.*)?[ \t]*$/
+];
+
+function isMermaidStart(line: string, nextLine: string | undefined): boolean {
+  return Boolean(nextLine?.trim()) && mermaidOpenings.some((opening) => opening.test(line));
 }
 
 function startsAtBlockBoundary(output: string[]): boolean {

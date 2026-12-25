@@ -62,7 +62,7 @@ describe("generic Mermaid enhancement", () => {
       startOnLoad: false,
       htmlLabels: false,
       secure: [...secureDefaults, "htmlLabels"],
-      theme: "default"
+      theme: "base"
     }));
     expect(root.querySelectorAll(".diagram-viewer-content svg")).toHaveLength(9);
     expect(root.innerHTML).not.toContain("<script>");

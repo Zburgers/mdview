@@ -33,8 +33,10 @@ export function createMathExtensions(
       },
       tokenizer(src: string) {
         if (src.startsWith("$$")) return undefined;
-        const match = /^\$([^$\n]+?)\$/.exec(src);
-        if (!match || !match[1].trim()) return undefined;
+        // Pandoc's rule keeps prices as prose: "$5 today and $10" has a space
+        // before the second "$", and "$5-$10" has a digit after it.
+        const match = /^\$([^$\s](?:[^$\n]*[^$\s])?)\$(?!\d)/.exec(src);
+        if (!match) return undefined;
         return { type: "mathInline", raw: match[0], math: match[1] };
       },
       renderer(token: unknown) {

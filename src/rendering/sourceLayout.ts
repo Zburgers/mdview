@@ -30,13 +30,12 @@ export function preserveSourceLayout(
   }
 
   for (const token of tokens) {
-    // marked-footnote prepends a synthetic token whose raw value is not source.
-    if (token.type === "footnotes") {
-      output.push(token);
-      continue;
-    }
     const newlines = (token.raw.match(/\n/g) ?? []).length;
-    if (token.type === "space") {
+    // marked-footnote prepends a synthetic token whose raw value is not source,
+    // except that the lexer appends a document's single leading newline to it.
+    if (token.type === "footnotes") output.push(token);
+    if (token.type === "space" || token.type === "footnotes") {
+      if (newlines === 0) continue;
       if (pendingNewlines === 0) firstBlankLine = hasContent ? line + 1 : line;
       pendingNewlines += newlines;
       line += newlines;

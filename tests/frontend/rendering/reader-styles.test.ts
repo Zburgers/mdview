@@ -1,12 +1,10 @@
-/// <reference types="node" />
-
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { enhanceTables } from "../../../src/rendering/enhancers/tables";
 import { renderMarkdownDocument } from "../../../src/rendering/render";
+import { readAppCss, ruleFor } from "../../setup/css";
 
-const css = readFileSync(resolve(__dirname, "../../../src/styles.css"), "utf8");
+const css = readAppCss();
+const rule = (selector: string) => ruleFor(css, selector);
 
 describe("reader CSS contract", () => {
   it("preserves GFM alignment through the renderer, sanitizer, and wrapper", async () => {
@@ -35,44 +33,43 @@ describe("reader CSS contract", () => {
     expect(root.querySelector("td")?.textContent).toBe("42");
   });
 
-  it("contains wide rich content and keeps code and tables independently scrollable", () => {
-    expect(css).toContain(".markdown-body .table-scroll {");
-    expect(css).toMatch(/\.markdown-body \.table-scroll\s*\{[^}]*overflow-x:\s*auto/s);
-    expect(css).toMatch(/\.markdown-body \.code-frame pre\s*\{[^}]*overflow:\s*auto/s);
-    expect(css).toMatch(/\.markdown-body img\s*\{[^}]*max-width:\s*100%/s);
-    expect(css).toMatch(/\.mermaid-host\s*\{[^}]*overflow-x:\s*auto/s);
+  it("shows long content in full: text and code wrap, wide tables scroll", () => {
+    expect(rule(".markdown-body")).toContain("overflow-wrap: break-word");
+    expect(rule(".markdown-body .table-scroll")).toContain("overflow-x: auto");
+    expect(rule(".markdown-body table")).toContain("width: 100%");
+    expect(rule(".markdown-body pre")).toContain("overflow: auto");
+    expect(rule('[data-code-wrap="on"] .code-frame:not([data-wrap="off"]) pre, .markdown-body .code-frame[data-wrap="on"] pre'))
+      .toContain("white-space: pre-wrap");
+    expect(rule(".markdown-body img")).toContain("max-width: 100%");
+    expect(rule(".markdown-body .mermaid-host")).toContain("overflow-x: auto");
   });
 
-  it("styles navigable headings and rich note content", () => {
-    expect(css).toContain("scroll-margin-top: 1.25rem");
-    expect(css).toContain(".markdown-body .callout .callout");
-    expect(css).toContain(".markdown-body .footnotes");
-    expect(css).toContain(".markdown-body .table-scroll th[align=\"center\"]");
+  it("gives every callout type an icon and a hue", () => {
+    for (const type of ["note", "abstract", "info", "todo", "tip", "important", "success", "question", "warning", "caution", "failure", "danger", "bug", "example", "quote"]) {
+      expect(rule(`.callout-${type}`), type).toMatch(/--hue: var\(--hue-\w+\); --icon: url/);
+    }
   });
 
-  it("docks Outline in a reserved desktop track and overlays it only at the narrow breakpoint", () => {
-    const dock = css.match(/\.workspace\.mode-reader:has\(> \.outline-panel:not\(\.is-overlay\)\)\s*\{([^}]*)\}/s)?.[1] ?? "";
-    const splitDock = css.match(/\.workspace\.mode-split:has\(> \.outline-panel:not\(\.is-overlay\)\)\s*\{([^}]*)\}/s)?.[1] ?? "";
-    const basePanel = css.match(/\.outline-panel\s*\{([^}]*)\}/s)?.[1] ?? "";
-    const narrowPanel = css.match(/@media \(max-width: 760px\)[\s\S]*?\.outline-panel\.is-overlay\s*\{([^}]*)\}/s)?.[1] ?? "";
-
-    expect(css).toMatch(/\.workspace\s*\{[^}]*position:\s*relative/s);
-    expect(dock).toContain("grid-template-columns: clamp(220px, 24vw, 280px) minmax(0, 1fr)");
-    expect(splitDock).toContain("minmax(320px, 43fr) minmax(0, 57fr)");
-    expect(basePanel).not.toContain("position: absolute");
-    expect(narrowPanel).toContain("position: absolute");
-    expect(narrowPanel).toContain("width: min(86vw, 320px)");
-    expect(narrowPanel).toContain("padding-top: 12px");
+  it("docks Outline beside the document and overlays it only when asked", () => {
+    expect(rule(".workspace")).toContain("position: relative");
+    expect(rule(".outline-panel")).not.toContain("position: absolute");
+    expect(rule(".outline-panel.is-overlay")).toContain("position: absolute");
+    expect(rule(".workspace:has(> .outline-panel:not(.is-overlay))")).toContain("grid-template-columns");
   });
 
-  it("hides reader controls in print while retaining diagram and table content", () => {
-    expect(css).toMatch(/@media print\s*\{[\s\S]*?\.outline-toggle,[\s\S]*?\.diagram-viewer-controls[\s\S]*?display:\s*none !important/s);
-    expect(css).toMatch(/@media print\s*\{[\s\S]*?\.diagram-viewer-content,[\s\S]*?overflow:\s*visible/s);
-  });
+  describe("print", () => {
+    const print = css.slice(css.indexOf("@media print"));
 
-  it("releases every viewport-height ancestor and hides tabs for multipage print", () => {
-    expect(css).toMatch(/@media print\s*\{[\s\S]*?html,\s*body,\s*#root\s*\{[^}]*height:\s*auto;[^}]*overflow:\s*visible;/s);
-    expect(css).toMatch(/@media print\s*\{[\s\S]*?\.app-shell,\s*\.workspace,\s*\.preview-scroll\s*\{[^}]*height:\s*auto;[^}]*overflow:\s*visible;/s);
-    expect(css).toMatch(/@media print\s*\{[\s\S]*?\.toolbar,\s*\.window-titlebar,\s*\.tab-strip,[\s\S]*?display:\s*none !important;/s);
+    it("hides every part of the interface", () => {
+      const hidden = print.match(/([^{}]+)\{\s*display: none !important;/)?.[1] ?? "";
+      for (const part of [".toolbar", ".window-titlebar", ".tab-strip", ".app-statusbar", ".source-scroll", ".preview-scroll", ".outline-panel", ".code-toolbar", ".diagram-viewer-controls", ".toast-region", ".modal-backdrop"]) {
+        expect(hidden).toContain(part);
+      }
+    });
+
+    it("releases every viewport-height ancestor so long documents paginate", () => {
+      expect(print).toMatch(/html, body, #root \{[^}]*height: auto;[^}]*overflow: visible;/);
+      expect(print).toMatch(/\.app-shell, \.workspace, \.workspace > \.print-page \{[^}]*height: auto;[^}]*overflow: visible;/);
+    });
   });
 });

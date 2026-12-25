@@ -1,6 +1,6 @@
 # Markdown Rendering Sandbox
 
-This document describes the rendering and navigation boundary used by mdview `1.3.0`.
+This document describes the rendering and navigation boundary used by mdview `1.3.1`.
 
 ## Security objective
 
@@ -40,28 +40,22 @@ The parser uses GitHub-flavored Markdown and supports:
 
 Raw HTML is never trusted as an unrestricted document. The sanitized preview allowlist contains:
 
-- `a`
-- `blockquote`
-- `br`
-- `code`
-- `del`
-- `details`
-- `div`
-- `em`
-- `h1` through `h6`
-- `hr`
+- text: `a`, `abbr`, `b`, `br`, `cite`, `code`, `del`, `dfn`, `em`, `i`, `ins`, `kbd`, `mark`, `q`, `s`, `samp`, `small`, `span`, `strike`, `strong`, `sub`, `sup`, `u`, `var`, `wbr`, and ruby text (`ruby`, `rp`, `rt`)
+- blocks: `blockquote`, `details`, `summary`, `div`, `section`, `figure`, `figcaption`, `h1` through `h6`, `hr`, `p`, and `pre`
+- lists: `ul`, `ol`, `li`, `dl`, `dt`, and `dd`
+- tables: `table`, `caption`, `colgroup`, `col`, `thead`, `tbody`, `tfoot`, `tr`, `th`, and `td`
 - `img`
 - `input`, restricted after sanitization to disabled checkboxes generated for task lists
-- `li`, `ol`, and `ul`
-- `mark`
-- `p`
-- `pre`
-- `section`, `span`, and `sup`
-- `strong`
-- `summary`
-- `table`, `thead`, `tbody`, `tr`, `th`, and `td`
 
-Allowed attributes are limited to formatting and renderer metadata: `align`, `alt`, `aria-describedby`, `aria-label`, `checked`, `class`, `disabled`, `href`, `id`, `open`, `rel`, `src`, `title`, `type`, and specific `data-*` attributes for tasks, callouts, footnotes, math, code, and wikilinks. The sanitizer also permits `target` for the existing link handling; Preview intercepts activation and prevents browser navigation. Heading IDs come from renderer metadata; untrusted input cannot choose them. KaTeX output passes through a separate sanitizer that permits its generated inline styles, while arbitrary Markdown style attributes remain blocked.
+Allowed attributes are limited to formatting and renderer metadata: `align`, `valign`, `alt`, `aria-describedby`, `aria-label`, `checked`, `class`, `colspan`, `rowspan`, `scope`, `span`, `disabled`, `height`, `width`, `href`, `id`, `open`, `rel`, `reversed`, `start`, `value`, `src`, `title`, `type`, and specific `data-*` attributes for tasks, callouts, footnotes, math, code, anchors, and wikilinks. The sanitizer also permits `target` for the existing link handling; Preview intercepts activation and prevents browser navigation. KaTeX output passes through a separate sanitizer that permits its generated inline styles, while arbitrary Markdown style attributes remain blocked.
+
+Three attributes are narrowed further after sanitization:
+
+- `class` keeps only names the renderer itself emits, so a document cannot borrow the app's dialog or toolbar styles to imitate its interface.
+- `width` and `height` accept plain numbers, `px`, or `%`, up to five digits.
+- `id` and `<a name>` from a document become an inert `data-anchor` used only as a link target. Real heading IDs come from renderer metadata; untrusted input cannot choose them.
+
+YAML front matter is split off before parsing and shown as escaped text. It is never evaluated.
 
 Footnote IDs are retained only on the expected footnote section, list entries, and reference anchors. Highlighted code is generated before the main sanitizer so its `span` elements and classes pass through the same HTML boundary. Unknown and unlabelled code fences are escaped plaintext.
 
@@ -79,7 +73,7 @@ The following active-content surfaces are explicitly removed:
 - arbitrary style elements and style attributes
 - custom data attributes from document input
 
-The disabled **Trusted HTML** control remains intentionally non-functional in this release. No document can bypass sanitization.
+There is no "trusted HTML" mode. No document can bypass sanitization.
 
 ## Image-resource policy
 

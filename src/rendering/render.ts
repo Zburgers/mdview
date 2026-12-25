@@ -1,4 +1,5 @@
-import { createRenderParser, createRenderSession, promoteStandaloneMermaid } from "./parser";
+import { renderFrontMatter, splitFrontMatter } from "./frontMatter";
+import { createRenderParser, createRenderSession, escapeAttribute, promoteStandaloneMermaid } from "./parser";
 import { applyPreviewElementPolicy, sanitizeMarkdownHtml } from "./security";
 import type { RenderOptions, RenderResult } from "./types";
 import { assignSourceAnchors } from "./sourceLayout";
@@ -9,7 +10,11 @@ export async function renderMarkdownDocument(
 ): Promise<RenderResult> {
   const session = createRenderSession(markdown);
   const parser = createRenderParser(session);
-  const parsed = await parser.parse(promoteStandaloneMermaid(markdown, session.sourceLines));
+  const frontMatter = splitFrontMatter(markdown);
+  const prepared = promoteStandaloneMermaid(frontMatter?.body ?? markdown, session.sourceLines);
+  if (frontMatter) session.sourceLines.forEach((line, index, lines) => { lines[index] = line + frontMatter.lineCount; });
+  const properties = frontMatter ? renderFrontMatter(frontMatter.entries, escapeAttribute) : "";
+  const parsed = properties + await parser.parse(prepared);
   let html = sanitizeMarkdownHtml(addTaskListClasses(parsed, session.sourceMarkerPrefix));
   for (const [placeholder, mathHtml] of session.math) html = html.replaceAll(placeholder, mathHtml);
   html = assignHeadingIds(html, session.headingMarkerPrefix, session.headings);

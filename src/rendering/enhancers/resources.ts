@@ -1,6 +1,15 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { resolveMarkdownImagePath } from "../../lib/tauri";
 
+// Editing re-renders the preview on every pause. Reusing an already authorized
+// URL keeps local images on screen instead of blinking on each keystroke.
+const authorizedImages = new Map<string, string>();
+const MAX_AUTHORIZED_IMAGES = 500;
+
+export function forgetAuthorizedImages(): void {
+  authorizedImages.clear();
+}
+
 export function prepareMarkdownImageSources(html: string): string {
   const document = new DOMParser().parseFromString(html, "text/html");
   document.querySelectorAll<HTMLImageElement>("img[src]").forEach((image) => {
@@ -37,12 +46,22 @@ export function enhanceMarkdownImages(
         showUnavailableImage(image, "Save the document before using local images.");
         return;
       }
+      const cacheKey = JSON.stringify([markdownPath, relativePath]);
+      const authorizedUrl = authorizedImages.get(cacheKey);
+      if (authorizedUrl) {
+        image.dataset.mdviewResource = "authorized";
+        image.src = authorizedUrl;
+        return;
+      }
       image.dataset.mdviewResource = "resolving";
       void resolveMarkdownImagePath(markdownPath, relativePath)
         .then((resolvedPath) => {
+          const url = convertFileSrc(resolvedPath);
+          if (authorizedImages.size >= MAX_AUTHORIZED_IMAGES) authorizedImages.clear();
+          authorizedImages.set(cacheKey, url);
           if (cancelled || !root.contains(image)) return;
           image.dataset.mdviewResource = "authorized";
-          image.src = convertFileSrc(resolvedPath);
+          image.src = url;
         })
         .catch(() => {
           if (!cancelled && root.contains(image)) showUnavailableImage(image, imageFailureReason(relativePath));

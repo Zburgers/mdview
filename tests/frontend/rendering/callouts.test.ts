@@ -4,10 +4,10 @@ import { renderMarkdownDocument } from "../../../src/rendering/render";
 describe("callouts", () => {
   it.each([
     ["NOTE", "note"], ["abstract", "abstract"], ["summary", "abstract"], ["tldr", "abstract"],
-    ["info", "info"], ["todo", "todo"], ["tip", "tip"], ["hint", "tip"], ["important", "tip"],
+    ["info", "info"], ["todo", "todo"], ["tip", "tip"], ["hint", "tip"], ["important", "important"],
     ["success", "success"], ["check", "success"], ["done", "success"],
     ["question", "question"], ["help", "question"], ["faq", "question"],
-    ["warning", "warning"], ["caution", "warning"], ["attention", "warning"],
+    ["warning", "warning"], ["caution", "caution"], ["attention", "warning"],
     ["failure", "failure"], ["fail", "failure"], ["missing", "failure"],
     ["danger", "danger"], ["error", "danger"], ["bug", "bug"], ["example", "example"],
     ["quote", "quote"], ["cite", "quote"]

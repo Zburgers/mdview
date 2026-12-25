@@ -1,67 +1,64 @@
+import { copyText } from "../../lib/clipboard";
+
+const COPIED_MS = 1800;
+
 export function enhanceCodeBlocks(root: HTMLElement): () => void {
-  const listeners: Array<[HTMLElement, EventListener]> = [];
+  const cleanups: Array<() => void> = [];
 
   root.querySelectorAll<HTMLElement>("pre > code:not(.language-mermaid):not([data-language=\"mermaid\"])").forEach((code) => {
     const pre = code.parentElement;
     if (!pre || pre.parentElement?.classList.contains("code-frame")) return;
 
-    const language = Array.from(code.classList)
+    const detected = Array.from(code.classList)
       .find((name) => name.startsWith("language-"))
-      ?.slice("language-".length) || "Text";
+      ?.slice("language-".length);
+    const language = code.dataset.language || (detected === "plaintext" ? "" : detected) || "text";
     const frame = document.createElement("div");
     const toolbar = document.createElement("div");
     const badge = document.createElement("span");
+    const wrap = document.createElement("button");
     const copy = document.createElement("button");
     const status = document.createElement("span");
     frame.className = "code-frame";
     toolbar.className = "code-toolbar";
     badge.className = "code-language";
     badge.textContent = language;
+    wrap.className = "code-wrap";
+    wrap.type = "button";
+    wrap.textContent = "Wrap";
+    wrap.setAttribute("aria-label", `Toggle line wrapping for ${language} code`);
     copy.className = "code-copy";
     copy.type = "button";
     copy.textContent = "Copy";
     copy.setAttribute("aria-label", `Copy ${language} code`);
     status.className = "code-copy-status";
     status.setAttribute("aria-live", "polite");
-    toolbar.append(badge, copy, status);
+    toolbar.append(badge, status, wrap, copy);
     pre.replaceWith(frame);
     frame.append(toolbar, pre);
 
+    let resetTimer: ReturnType<typeof setTimeout> | undefined;
+    const onWrap = () => {
+      // The document setting is the default; a click overrides it for this block.
+      const wrapped = getComputedStyle(pre).whiteSpace !== "pre";
+      frame.dataset.wrap = wrapped ? "off" : "on";
+    };
     const onCopy = () => {
-      void copyCode(code.textContent ?? "").then((copied) => {
+      void copyText(code.textContent ?? "").then((copied) => {
         if (!root.contains(copy)) return;
         status.textContent = copied ? "Copied." : "Could not copy code.";
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => { status.textContent = ""; }, COPIED_MS);
       });
     };
+    wrap.addEventListener("click", onWrap);
     copy.addEventListener("click", onCopy);
-    listeners.push([copy, onCopy]);
+    cleanups.push(() => {
+      wrap.removeEventListener("click", onWrap);
+      copy.removeEventListener("click", onCopy);
+      clearTimeout(resetTimer);
+    });
   });
 
-  return () => listeners.forEach(([button, listener]) => button.removeEventListener("click", listener));
-}
-
-async function copyCode(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Try the WebView's synchronous clipboard fallback below.
-  }
-
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("aria-hidden", "true");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.append(textarea);
-  textarea.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    textarea.remove();
-  }
+  return () => cleanups.forEach((cleanup) => cleanup());
 }
