@@ -32,6 +32,8 @@ textarea {
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 button {

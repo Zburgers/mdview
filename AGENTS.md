@@ -25,7 +25,7 @@
 - Tauri bridge helpers: `src/lib/tauri.ts`
 - Rust commands and settings persistence: `src-tauri/src/lib.rs`
 - Tauri bootstrap: `src-tauri/src/main.rs`
-- Wayland window frame: `src-tauri/src/linux_frame.rs`, `src-tauri/tauri.linux.conf.json` (repeats the window settings; keep both files in step)
+- Window creation: `build_window` in `src-tauri/src/lib.rs`; Wayland frame: `src-tauri/src/linux_frame.rs` (test X11 too with `GDK_BACKEND=x11`)
 
 ## Working rules
 

@@ -447,39 +447,56 @@ fn startup_open_files(requests: State<'_, OpenRequests>) -> Vec<String> {
     std::mem::take(&mut requests.waiting)
 }
 
-/// Opens a document in its own window, built from the same configuration as the
-/// first one so every window gets the same native frame.
+/// Opens a document in its own window.
 #[tauri::command(async)]
 fn open_document_window(app: AppHandle, path: String) -> Result<(), String> {
     ensure_markdown_like(Path::new(&path))?;
     static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(1);
     let label = format!("mdview-{}", NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed));
+    let query: String = tauri::Url::parse_with_params("app://localhost/", [("file", path)])
+        .map_err(|error| format!("Could not describe the document window: {error}"))?
+        .query()
+        .unwrap_or_default()
+        .to_string();
+    build_window(&app, label, format!("index.html?{query}"))
+        .map_err(|error| format!("Could not open a new window: {error}"))
+}
+
+/// Every window uses the size and title in `tauri.conf.json`. They are created
+/// here because the frame depends on the desktop session the app runs in.
+fn build_window(app: &AppHandle, label: String, page: String) -> tauri::Result<()> {
     let mut config = app
         .config()
         .app
         .windows
         .first()
         .cloned()
-        .ok_or_else(|| "The window configuration is missing.".to_string())?;
+        .unwrap_or_default();
+    // Only the first window is centred; another would hide it completely.
+    config.center = label == "main";
     config.label = label;
-    let query: String = tauri::Url::parse_with_params("app://localhost/", [("file", path)])
-        .map_err(|error| format!("Could not describe the document window: {error}"))?
-        .query()
-        .unwrap_or_default()
-        .to_string();
-    config.url = WebviewUrl::App(format!("index.html?{query}").into());
-    let window = WebviewWindowBuilder::from_config(&app, &config)
-        .and_then(|builder| builder.build())
-        .map_err(|error| format!("Could not open a new window: {error}"))?;
-    prepare_window(&window);
-    Ok(())
-}
-
-fn prepare_window(window: &WebviewWindow) {
+    config.url = WebviewUrl::App(page.into());
+    let builder = WebviewWindowBuilder::from_config(app, &config)?.prevent_overflow();
     #[cfg(target_os = "linux")]
-    linux_frame::apply(window);
+    {
+        // Windows are built on whichever thread asks, but GDK may only be used
+        // on the main one, so the session type is read once during setup.
+        let native_frame = app.state::<linux_frame::NativeFrame>().0;
+        let builder = if native_frame {
+            builder
+                .transparent(true)
+                .initialization_script(linux_frame::PAGE_MARKER)
+        } else {
+            builder
+        };
+        let window = builder.build()?;
+        if native_frame {
+            linux_frame::apply(&window);
+        }
+    }
     #[cfg(not(target_os = "linux"))]
-    let _ = window;
+    builder.build()?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -993,9 +1010,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
-                prepare_window(&window);
-            }
+            #[cfg(target_os = "linux")]
+            app.manage(linux_frame::NativeFrame::detect());
+            build_window(app.handle(), "main".into(), "index.html".into())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>mdview.desktop</id>
+  <id>dev.zburgers.mdview</id>
   <name>mdview</name>
   <summary>Local-first Markdown viewer for reading and editing Markdown files</summary>
   <metadata_license>MIT</metadata_license>
@@ -9,6 +9,10 @@
     <name>Zburgers</name>
   </developer>
   <launchable type="desktop-id">mdview.desktop</launchable>
+  <provides>
+    <id>mdview.desktop</id>
+    <binary>mdview</binary>
+  </provides>
   <description>
     <p>
       mdview opens Markdown files from your computer and shows them as clean,
