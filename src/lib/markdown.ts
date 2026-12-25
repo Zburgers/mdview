@@ -24,7 +24,7 @@ export function isMarkdownLikePath(path: string): boolean {
 
 export function normalizeMarkdownText(text: string): NormalizedMarkdown {
   if (text.includes("\uFFFD")) {
-    return { text, warning: "The file contained invalid encoding bytes and was decoded lossily." };
+    return { text, warning: "This file is not stored as UTF-8. Characters mdview could not read show as \uFFFD." };
   }
   return { text, warning: null };
 }

@@ -57,6 +57,7 @@ describe("labels", () => {
 
   it("counts words without markup or front matter", () => {
     expect(documentStats("---\ntitle: skip me\n---\n# Two words\n\n[a link](https://example.com/not/counted) it's")).toEqual({ words: 5, minutes: 1 });
+    expect(documentStats("- [x] done\n- [ ] open").words).toBe(2);
     expect(documentStats("")).toEqual({ words: 0, minutes: 0 });
   });
 });

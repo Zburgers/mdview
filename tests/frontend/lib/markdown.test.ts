@@ -20,7 +20,7 @@ describe("markdown helpers", () => {
   it("normalizes invalid replacement characters into a visible warning", () => {
     const result = normalizeMarkdownText("hello\uFFFDworld");
     expect(result.text).toContain("hello");
-    expect(result.warning).toMatch(/encoding/i);
+    expect(result.warning).toMatch(/not stored as UTF-8/);
   });
 
   it("extracts a user-facing file name", () => {

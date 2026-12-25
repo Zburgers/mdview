@@ -75,6 +75,7 @@ export function documentStats(markdown: string): DocumentStats {
   const text = markdown
     .replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "")
     .replace(/<[^>\n]*>/g, " ")
+    .replace(/\[[xX]\]/g, " ")
     .replace(/\]\([^)\n]*\)/g, "] ");
   const words = text.match(/[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu)?.length ?? 0;
   return { words, minutes: words === 0 ? 0 : Math.max(1, Math.round(words / 230)) };
