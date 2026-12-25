@@ -11,10 +11,17 @@
   <launchable type="desktop-id">mdview.desktop</launchable>
   <description>
     <p>
-      mdview is a local-first Markdown desktop app with native file dialogs,
-      split source and preview workflows, Mermaid rendering, recent files, and
-      print-friendly output.
+      mdview opens Markdown files from your computer and shows them as clean,
+      readable pages. Read, edit side by side, or work in the source, with tabs,
+      an outline, search, and eight themes.
     </p>
+    <ul>
+      <li>Tables, task lists, callouts, footnotes, math, and highlighted code</li>
+      <li>Mermaid diagrams and charts, drawn offline</li>
+      <li>Reloads files when another program changes them</li>
+      <li>Prints or exports a clean light page</li>
+      <li>Blocks scripts and remote images in documents by default</li>
+    </ul>
   </description>
   <url type="homepage">https://github.com/Zburgers/mdview</url>
   <categories>
@@ -23,4 +30,16 @@
     <category>Utility</category>
   </categories>
   <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.3.1" date="2026-12-25">
+      <url>https://github.com/Zburgers/mdview/releases/tag/v1.3.1</url>
+      <description>
+        <p>
+          Redesigned interface with menus and Preferences, wrapped long lines,
+          retuned themes, native window behaviour on Wayland, and many rendering
+          and file-handling fixes.
+        </p>
+      </description>
+    </release>
+  </releases>
 </component>

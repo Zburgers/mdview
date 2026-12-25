@@ -44,9 +44,12 @@
 - Callouts and wikilinks.
 - Attachment paste/drop support.
 
-## v1.3 Rendering Engine (qualification in progress)
+## v1.3 Rendering engine and interface (released as v1.3.1)
 
-v1.3 is intentionally a **document-rendering release**, not a workspace/graph release.
+v1.3 is about reading and editing single documents well. It is not a workspace or graph release.
+
+- Redesigned interface: menu bar, context menus, status bar, Preferences, Home screen, and eight tested themes.
+- Native window frame on Wayland, live reload, and overwrite protection.
 
 - Modular per-render pipeline with structured `RenderResult` metadata.
 - Deterministic heading IDs.
@@ -63,10 +66,8 @@ v1.3 is intentionally a **document-rendering release**, not a workspace/graph re
 - Wide-table containment and reader typography polish.
 - Kitchen-sink rendering/security/performance regression corpus.
 
-The implementation is on the `1.3.0` branch. Automated qualification and
-platform smoke checks are recorded in the draft
-[`v1.3.0` release notes](../releases/v1.3.0.md); this is not a released
-version.
+Version 1.3.0 was never published; [`v1.3.1`](../releases/v1.3.1.md) contains all
+of it.
 
 Design: [`../plans/2026-10-05-v1.3-rendering-engine-design.md`](../plans/2026-10-05-v1.3-rendering-engine-design.md)  
 Plan: [`../plans/2026-10-05-v1.3-rendering-engine.md`](../plans/2026-10-05-v1.3-rendering-engine.md)  
@@ -110,4 +111,4 @@ These are deliberately not v1.3 acceptance criteria.
 - Context/token characteristics.
 - Instruction hierarchy/conflict diagnostics.
 
-The later version labels are directional, not release commitments. v1.3 should build reusable heading/link/resource metadata without prematurely implementing those workspace features.
+The later version labels are directional, not release commitments.

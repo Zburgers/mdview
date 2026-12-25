@@ -2,9 +2,65 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.1]
+
+_A redesigned interface, plus fixes for text that was cut off, dropped, or drawn wrongly. It includes everything prepared for 1.3.0, which was never published._
+
+### Highlights
+- **New interface.** A real menu bar, right-click menus, a status bar, a Preferences window, and a cleaner Home screen, in one consistent style.
+- **Long lines wrap.** Source text, code blocks, and wide tables now stay readable without running off the page.
+- **Eight retuned themes.** Quartz, Paper, Graphite, Midnight, Nordic, Sage, Velvet, and Crimson. Every theme is tested for readable contrast, and diagrams follow the theme.
+- **A window that behaves like one.** On GNOME/Wayland the window now has a shadow, rounded corners, native resizing, and double-click to maximize.
+
+### Added
+- File, Edit, View, and Help menus that work from the keyboard (F10), and context menus for pages, tabs, and links.
+- Search with a match count and next/previous (F3, Shift+F3).
+- Page zoom, page width, interface size, and separate wrap switches for source and code.
+- Syntax colouring, line numbers, and a current-line marker in the source editor.
+- Tabs can be reordered, moved to a new window, or closed in groups. Each tab keeps its own scroll position and undo history.
+- Files reload when another program changes them. If you have unsaved edits, mdview keeps them and asks before replacing the newer file.
+- YAML front matter appears as a small "Document properties" section.
+- Outline navigation, links between local documents, an image viewer, and an expandable diagram view.
+- Highlighted code with copy buttons, more callout types, `==highlights==`, footnotes, and math.
+
+### Fixed: rendering
+- Long source lines were cut off instead of wrapping; long code lines and wide tables ran past the page.
+- Prices such as "$5 to $10" turned into math, and ordinary sentences starting with "graph" or "timeline" turned into broken diagrams.
+- `<kbd>`, `<sub>`, `<b>`, `<u>`, definition lists, image sizes, merged table cells, named anchors, and list start numbers were dropped.
+- Front matter was shown as one huge heading.
+- `==Highlights==` disappeared as soon as a document opened.
+- Important and Caution callouts looked the same as Tip and Warning.
+- The preview flickered, lost its place, and redrew every diagram on each keystroke.
+- In a file that starts with a blank line, ticking a checkbox could change the line above it.
+- Printing from Source view could give blank pages, and dark themes printed dark. Paper output is now always light, and headings stay with their diagrams.
+
+### Fixed: files and tabs
+- Saving changed Windows line endings to Unix ones. Line endings and byte-order marks are now kept.
+- Saving could silently overwrite changes made by another program.
+- Ticking a checkbox also saved other unsaved edits.
+- Installing an update could restart the app and lose unsaved files.
+- Opening several files at once kept only the last one.
+- Error messages hid the real reason, and missing recent files did nothing when clicked.
+- Undo and Redo did nothing on Linux.
+
+### Fixed: desktop
+- "Open With" and file-manager launches now accept several files, `file://` addresses, and names with spaces.
+- Dropped files and links opened in every window instead of the one you used.
+- The task switcher now shows the document name.
+- The app icon is redrawn from one vector source at every size.
+
+### Security
+- A document can no longer reuse the app's own styles to imitate its dialogs.
+- Wikilinks no longer open files from the folder the app was started in.
+- The web page's permission to create arbitrary windows was removed.
+
+### Known limits
+- Windows and macOS packages are built and tested by automation, but nobody has used this version by hand on those systems yet.
+- macOS packages are not notarized. The first launch has to be allowed in System Settings, under Privacy & Security.
+
 ## [1.3.0]
 
-_Prepared on the `1.3.0` release branch; release is pending PR validation and merge._
+_Not published. All of its changes shipped in 1.3.1._
 
 ### Added
 - Structured per-render Markdown output with heading metadata and Outline navigation.

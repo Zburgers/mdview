@@ -1,290 +1,160 @@
 # mdview
 
-`mdview` is a tiny, fast, local-first Markdown reader for developers, students,
-technical teams, and AI-agent workflows.
+A fast, local-first Markdown reader and editor for Linux, Windows, and macOS.
 
-v1 is a Tauri v2 desktop app for Linux, Windows, and macOS. The goal is clean
-Markdown viewing, optional source/split workflows, Mermaid support, and
-print-friendly PDF output without Electron or unsafe shell-script installation.
+![mdview in Reader view with the outline open](docs/screenshots/reader.png)
 
-## Current Status
+Open a Markdown file and read it as a clean page. Switch to Split to edit beside
+the result, or to Source to work on the text alone. Files stay on your computer,
+and mdview works offline.
 
-The Tauri v2 application is the primary product path for mdview 1.0.
+[Download the latest release](https://github.com/Zburgers/mdview/releases/latest)
+· [What's new in 1.3.1](docs/releases/v1.3.1.md)
 
-Included now:
+## Features
 
-- Reader mode as the default experience.
-- Split mode and source-only mode.
-- Native open/save dialogs.
-- Drag-and-drop Markdown file opening.
-- GitHub-flavored Markdown rendering.
-- Sanitized preview HTML.
-- Mermaid fenced block rendering plus standalone Mermaid block promotion from bundled app assets.
-- Generic fenced Mermaid diagrams and charts, with strict-mode rendering, sanitized SVG, and block-local errors.
-- Stable heading IDs, a collapsible Outline, and document-relative Markdown links.
-- Document-relative local images with visible failure states and an in-app lightbox.
-- Syntax-highlighted code with copy controls, expanded callouts, highlights, and footnotes.
-- Bounded KaTeX math and contained wide tables.
-- System, light, dark, paper, midnight, and sage theme preferences.
-- Recent files persisted locally.
-- Search highlighting in the rendered document.
-- Sync scrolling in split mode.
-- Multiple Markdown documents open as top-level tabs.
-- Signed in-app update checks from the latest public GitHub Release.
-- Unsaved-change protection for new/open/recent-file/drag-and-drop/close flows.
-- Print stylesheet for system print-to-PDF.
-- Tauri Linux `.deb` and `.rpm` bundle validation.
-- GitHub Actions release builds for Linux, Windows, and macOS installers.
+**Reading**
 
-## Safety Direction
+- GitHub-flavored Markdown: tables, task lists, footnotes, and common inline HTML.
+- Callouts, `==highlights==`, math, front matter, and wikilinks.
+- Highlighted code with copy and wrap buttons.
+- Mermaid diagrams and charts, drawn offline, with a zoomable full view.
+- An outline, links between local documents, and an image viewer.
+- Eight themes: Quartz, Paper, Graphite, Midnight, Nordic, Sage, Velvet, and
+  Crimson. System follows your desktop's light or dark setting.
+- Page zoom, four page widths, and three interface sizes.
+- Print or export a clean light page as PDF from any view.
 
-The old shell installer is no longer the preferred install path. Public
-distribution should use Tauri-generated bundles and installers.
+**Editing**
 
-The v2 app should not mutate system icon themes, desktop themes, icon caches, or
-global user environment files. It should not require users to install Python,
-Mistune, GTK/WebKitGTK packages, or run `pip --break-system-packages`.
+- Source editor with syntax colouring, line numbers, and line wrapping.
+- Scroll-synced split view, and checkboxes you can tick on the page.
+- Tabs you can reorder or move to a new window.
+- Files reload when another program changes them. Unsaved edits are kept, and
+  mdview asks before replacing a newer file.
+- Line endings are saved the way they were found.
+- Paste or drop an image to store it beside the document.
 
-Rendered Markdown is sanitized by default. Raw script, frame, object, embed, and
-form content is stripped. External links are intercepted and opened only through
-the Tauri opener after user action.
+![Split view in the Graphite theme](docs/screenshots/split.png)
+
+**Privacy and safety**
+
+- Documents are untrusted. Scripts, frames, and forms are always removed.
+- Remote images are blocked until you allow them in Preferences.
+- Web links ask before opening your browser.
+- The only network request mdview makes on its own behalf is an update check, and
+  only when you ask for one.
+
+Details are in the [rendering sandbox notes](docs/security/markdown-rendering-sandbox.md).
+
+## Install
+
+Get the file for your system from the
+[releases page](https://github.com/Zburgers/mdview/releases/latest):
+
+| System | File | How |
+| --- | --- | --- |
+| Windows | `*-setup.exe` | Run the installer. |
+| Debian, Ubuntu | `.deb` | `sudo apt install ./mdview*.deb` |
+| Fedora, RHEL, openSUSE | `.rpm` | `sudo dnf install ./mdview*.rpm` |
+| Other Linux | `.AppImage` | `chmod +x ./mdview*.AppImage`, then run it. |
+| macOS | `.dmg` | Drag mdview to Applications. |
+
+macOS packages are not notarized. The first launch has to be allowed in System
+Settings, under Privacy & Security. Windows may show a SmartScreen notice for the
+same reason.
+
+## Keyboard shortcuts
+
+Use Cmd instead of Ctrl on macOS. The full list is under Help, Keyboard Shortcuts.
+
+| Action | Shortcut |
+| --- | --- |
+| Open, new, save, save as | Ctrl+O, Ctrl+N, Ctrl+S, Ctrl+Shift+S |
+| Reader, Split, Source | Ctrl+1, Ctrl+2, Ctrl+3 |
+| Outline | Ctrl+Shift+O |
+| Search, next match, previous match | Ctrl+F, F3, Shift+F3 |
+| Next tab, previous tab, close tab | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W |
+| Zoom in, zoom out, actual size | Ctrl++, Ctrl+-, Ctrl+0 |
+| Wrap source lines | Alt+Z |
+| Reload from disk | F5 |
+| Print or export PDF | Ctrl+P |
+| Menu bar | F10 |
+
+![The View menu](docs/screenshots/menus.png)
 
 ## Development
 
-Prerequisites:
-
-- Node.js 22+
-- pnpm 10+
-- Rust stable
-- Tauri v2 Linux dependencies on Linux
-
-Install dependencies:
+You need Node.js 22 or newer, pnpm 10 or newer, stable Rust, and on Linux the
+[Tauri v2 system packages](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 pnpm install
+pnpm tauri dev    # the desktop app
+pnpm dev          # the frontend alone, in a browser
 ```
 
-Run the desktop app in development:
-
-```bash
-pnpm tauri dev
-```
-
-Run frontend-only development:
-
-```bash
-pnpm dev
-```
-
-## Validation
+Checks:
 
 ```bash
 pnpm test
 pnpm typecheck
 pnpm build
+node --test tests/release-integrity.test.mjs
 cd src-tauri
 cargo fmt --check
-cargo check
+cargo test
 cargo clippy -- -D warnings
 ```
 
-Active tests live under `tests/`. Frontend coverage runs through the shared
-Vitest `jsdom` environment configured in `vite.config.ts`, with the setup file
-under `tests/setup/`.
+### Project layout
 
-## Install
-
-Download the latest installer from the
-[mdview GitHub Releases page](https://github.com/Zburgers/mdview/releases).
-
-Use the asset that matches your operating system:
-
-- Windows: download the NSIS `*-setup.exe`, run it, and follow the installer.
-- Linux Debian/Ubuntu: download the `.deb` and install or upgrade it with `sudo apt install ./mdview*.deb`.
-- Linux Fedora/RHEL/openSUSE: download the `.rpm` and install or upgrade it with `sudo dnf install ./mdview*.rpm`.
-- Linux portable: download the `.AppImage`, run `chmod +x ./mdview*.AppImage`, then launch it.
-- macOS: download the `.dmg`, open it, and drag `mdview` to Applications.
-
-Windows installers use the embedded WebView2 bootstrapper. Most Windows systems
-already have WebView2; if not, the installer bootstraps it during setup.
+- `src/` - React and TypeScript frontend. `src/rendering/` turns Markdown into a
+  sanitized page, and `src/styles/tokens.css` holds the theme colours.
+- `src-tauri/` - Tauri v2 Rust backend, permissions, icons, and packaging.
+- `tests/` - active tests; see [`tests/index.md`](tests/index.md).
+- `docs/` - release notes, architecture, security, and design decisions.
 
 ## Packaging
 
-Build the Tauri app locally:
-
-```bash
-pnpm tauri build
-```
-
-Build Linux `.deb` and `.rpm` locally:
+Build Linux AppImage, `.deb`, and `.rpm` bundles:
 
 ```bash
 ./scripts/build-linux-bundles.sh
 ```
 
-Windows NSIS and macOS `.app`/`.dmg` builds should be produced on native runners.
-Tauri's current guidance is still platform-native packaging for Windows and macOS,
-with Linux able to build Linux bundles directly.
-
-## Supported Platforms
-
-Target platforms:
-
-- Linux
-- Windows
-- macOS
-
-Bundle targets configured in `src-tauri/tauri.conf.json`:
-
-- Linux: AppImage, `.deb`, `.rpm`
-- Windows: NSIS installer
-- macOS: `.app`, `.dmg`
-
-Current local validation is expected to produce Linux bundles on Linux. Windows
-and macOS installers should be validated by GitHub Actions on native runners.
-
-## Install and Test Bundles
-
-### Linux
-
-Build locally:
+Windows and macOS installers have to be built on those systems:
 
 ```bash
-pnpm install
-./scripts/build-linux-bundles.sh
+pnpm tauri build --bundles nsis       # Windows
+pnpm tauri build --bundles app,dmg    # macOS
 ```
 
-Artifacts are written under `src-tauri/target/release/bundle/`:
+Bundles are written to `src-tauri/target/release/bundle/`. Update files are
+signed, so a local build needs the signing key or
+`--config '{"bundle":{"createUpdaterArtifacts":false}}'`.
 
-- `appimage/*.AppImage`
-- `deb/*.deb`
-- `rpm/*.rpm`
+Merging a branch named `X.Y.Z` into `main` validates the source, builds every
+installer, and publishes the release. The steps are in
+[Packaging and Release](docs/wiki/Packaging-and-Release.md).
 
-Install examples:
+## Known limits
 
-```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/*.deb
-sudo dnf install ./src-tauri/target/release/bundle/rpm/*.rpm
-chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
-./src-tauri/target/release/bundle/appimage/*.AppImage
-```
+- Documents can be up to 20 MB, and only Markdown and plain text files open.
+- Only documents that are open are watched for changes. There is no folder view.
+- On Linux the window uses its native frame on Wayland. On X11 mdview draws a
+  plain frame without a shadow.
+- Automation builds and tests the Windows and macOS packages. Version 1.3.1 has
+  not been used by hand on those systems.
 
-### Windows
+The [roadmap](docs/wiki/Roadmap.md) lists what may come next.
 
-Build on Windows:
+## Legacy Python app
 
-```powershell
-pnpm install
-pnpm tauri build --bundles nsis
-```
-
-Artifact:
-
-- `src-tauri/target/release/bundle/nsis/*-setup.exe`
-
-The installer is configured to use the embedded WebView2 bootstrapper, which
-keeps the bundle size moderate while covering machines that do not already have
-WebView2 installed.
-
-### macOS
-
-Build on macOS:
-
-```bash
-pnpm install
-pnpm tauri build --bundles app,dmg
-```
-
-Artifacts:
-
-- `src-tauri/target/release/bundle/macos/*.app`
-- `src-tauri/target/release/bundle/dmg/*.dmg`
-
-Unsigned local builds may require opening the app via Finder context menu on the
-first launch, or removing quarantine attributes during local testing.
-
-## Release Builds
-
-`.github/workflows/release-build.yml` validates the app on Ubuntu, then builds:
-
-- Linux: AppImage, `.deb`, `.rpm`
-- Windows: NSIS
-- macOS: `.app`, `.dmg`
-
-The Linux build path uses [`scripts/build-linux-bundles.sh`](scripts/build-linux-bundles.sh),
-which invokes Tauri to build AppImage, `.deb`, and `.rpm` bundles, then checks
-that all three expected artifacts were created.
-
-Branch and pull-request runs validate the app. A same-repository release branch
-named `X.Y.Z`, such as `1.2.6`, is released when its pull request is merged into
-`main`. Prepare and commit its versions with
-`node scripts/bump-version.mjs --version X.Y.Z`, and add a substantive changelog
-entry. GitHub Actions validates the merged source, builds every native bundle,
-and checks signed updater metadata before creating `vX.Y.Z` and publishing the
-tested assets. Ordinary feature branches do not publish releases.
-
-To open the release PR from a clean, committed `X.Y.Z` branch:
-
-```bash
-./release.sh --version v1.2.6
-```
-
-The script validates application versions, pushes the release branch, and opens
-its PR. Merge it after the required `Validate` check passes. The release workflow
-does not push source commits to protected `main`. For recovery before tagging,
-fix the release branch and merge a new PR; after tagging, rerun only the failed
-publication job so the existing tag is preserved.
-
-## Legacy Python GTK App
-
-The original Python GTK/WebKitGTK app remains in the repository as the legacy
-reference implementation:
-
-- `markdown_editor.py`
-- `mdview_utils.py`
-- `install.sh`
-- `uninstall.sh`
-- `release.sh`
-- `assets/vendor/mermaid.min.js`
-
-It provided split editing, live preview, Mermaid rendering, copy HTML, export PDF,
-dark preview mode, sync scrolling, and shell-script desktop integration.
-
-That implementation is no longer the preferred public install path because it is
-Linux-focused and depends on distro packages, Python packages, and shell scripts
-that can affect desktop integration files.
-
-## Project Layout
-
-- `src/` - React/Vite TypeScript frontend.
-- `src/lib/` - Markdown, link, and Tauri helper modules.
-- `src/components/` - Viewer UI components.
-- `src-tauri/` - Tauri v2 Rust backend, configuration, icons, and capabilities.
-- `tests/` - centralized test home for active frontend coverage and archived legacy tests.
-- `tests/index.md` - human index for test inventory and scope.
-- `.github/workflows/release-build.yml` - validation and release artifact CI.
-- `docs/migration/tauri-v2.md` - migration notes.
-- `docs/wiki/` - GitHub Wiki fallback content.
-- `markdown_editor.py` and `mdview_utils.py` - legacy Python GTK app.
-
-## Roadmap
-
-- v0.1: viewer foundation, native open/save, recent files, theme persistence.
-- v0.2: split/source workflows, sync scroll polish, source editing ergonomics.
-- v0.3: export polish, AppImage CI validation, release artifact naming.
-- v1.0: Tauri-first public release, native file associations, release installers,
-  and public release documentation.
-
-## Known Limitations
-
-- Raw HTML is not trusted by default.
-- Local images are scoped to opened-document workflows and still need additional
-  hardening before a public release.
-- Windows and macOS artifacts are built on native GitHub Actions runners and are
-  unsigned by default.
-- The v1.3 rendering changes are undergoing packaged-app qualification; package
-  version `1.3.0` is prepared on the release branch, and publication waits for
-  the validated release PR merge.
+The first mdview was a Python GTK app. It remains in the repository for reference
+(`markdown_editor.py`, `mdview_utils.py`, `install.sh`, `uninstall.sh`) and is not
+the supported install. See
+[Legacy Python GTK App](docs/wiki/Legacy-Python-GTK-App.md).
 
 ## License
 
