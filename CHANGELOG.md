@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.2]
+
+_Fixes for the Linux packages. The app itself is the same as 1.3.1._
+
+### Fixed
+- The AppImage opened as a blank window on newer Linux systems such as Fedora 44. It carried old Wayland libraries that do not work with current graphics drivers; it now uses the system's own.
+- "Check for updates" could not update an installed `.deb` or `.rpm`. It downloaded the AppImage and then reported an error. Each package now gets its own format.
+
+### Upgrading
+- If your AppImage window is blank, download the new AppImage by hand once.
+- An installed `.deb` or `.rpm` can update from inside mdview from now on. It asks for your password, because it installs a system package.
+
 ## [1.3.1]
 
 _A redesigned interface, plus fixes for text that was cut off, dropped, or drawn wrongly. It includes everything prepared for 1.3.0, which was never published._

@@ -37,7 +37,18 @@ rm -rf \
   src-tauri/target/release/bundle/rpm \
   src-tauri/target/release/bundle/appimage
 
-pnpm tauri build --bundles appimage,deb,rpm --verbose
+pnpm tauri build --bundles appimage,deb,rpm --verbose "$@"
+
+# The AppImage tools copy this machine's Wayland libraries. A newer graphics
+# driver on the user's machine cannot work with them, and the window stays blank.
+# Every desktop has its own copy, so pack again without them.
+appdir="$repo_root/src-tauri/target/release/bundle/appimage/mdview.AppDir"
+packer="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/linuxdeploy-plugin-appimage.AppImage"
+rm -f "$appdir"/usr/lib/libwayland-{client,cursor,egl,server}.so* "$appimage_path" "$appimage_path.sig"
+ARCH=x86_64 LDAI_OUTPUT="$repo_root/$appimage_path" "$packer" --appdir "$appdir"
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  pnpm tauri signer sign "$appimage_path"
+fi
 
 for artifact in "$deb_path" "$rpm_path" "$appimage_path"; do
   if [[ ! -f "$artifact" ]]; then

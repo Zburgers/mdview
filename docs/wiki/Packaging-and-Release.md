@@ -54,8 +54,13 @@ the source must change after tagging, use the next patch version.
 Windows installers use the embedded WebView2 bootstrapper. File associations are
 declared for Markdown and plain text documents in `src-tauri/tauri.conf.json`.
 Linux bundles also ship `src-tauri/packaging/linux/dev.zburgers.mdview.metainfo.xml`
-as AppStream metadata, and `scripts/build-linux-bundles.sh` handles the
-generated desktop-entry patch needed for AppImage packaging on the current host.
+as AppStream metadata. `scripts/build-linux-bundles.sh` packs the AppImage a second
+time without the build machine's Wayland libraries, which do not work with newer
+graphics drivers, and signs it again.
+
+The updater manifest `latest.json` lists the AppImage, `.deb`, `.rpm`, Windows, and
+macOS files, each with its signature. An installed package updates in its own
+format.
 
 Artifact names should include `mdview`, version, platform, architecture, and
 bundle type.

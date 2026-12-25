@@ -9,7 +9,7 @@ the result, or to Source to work on the text alone. Files stay on your computer,
 and mdview works offline.
 
 [Download the latest release](https://github.com/Zburgers/mdview/releases/latest)
-· [What's new in 1.3.1](docs/releases/v1.3.1.md)
+· [What's new](docs/releases/v1.3.1.md)
 
 ## Features
 
@@ -132,7 +132,8 @@ pnpm tauri build --bundles app,dmg    # macOS
 
 Bundles are written to `src-tauri/target/release/bundle/`. Update files are
 signed, so a local build needs the signing key or
-`--config '{"bundle":{"createUpdaterArtifacts":false}}'`.
+`--config '{"bundle":{"createUpdaterArtifacts":false}}'`. The Linux script passes
+its options on to Tauri.
 
 Merging a branch named `X.Y.Z` into `main` validates the source, builds every
 installer, and publishes the release. The steps are in
@@ -143,7 +144,7 @@ installer, and publishes the release. The steps are in
 - Documents can be up to 20 MB, and only Markdown and plain text files open.
 - Only documents that are open are watched for changes. There is no folder view.
 - On Linux the window uses its native frame on Wayland. On X11 mdview draws a
-  plain frame without a shadow.
+  plain frame without a shadow. The AppImage always runs through X11.
 - On macOS, mdview draws its own menus and window buttons inside the window.
 - Automation builds the Windows and macOS packages, runs the tests there, and
   opens the app. Nobody has used version 1.3.1 by hand on those systems yet.
