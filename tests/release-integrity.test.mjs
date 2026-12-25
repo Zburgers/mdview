@@ -168,6 +168,22 @@ test("merged version branches validate and build before tagging protected main",
   assert.ok(uses.every((action) => /@[0-9a-f]{40}$/.test(action)), `Unpinned actions: ${uses.filter((action) => !/@[0-9a-f]{40}$/.test(action)).join(", ")}`);
 });
 
+test("merging a newer version branch does not release an older one it contains", async () => {
+  const workflow = await readFile(path.join(root, ".github/workflows/release-on-merge.yml"), "utf8");
+  const start = workflow.indexOf('current_version="$(jq');
+  const guard = workflow.slice(start, workflow.indexOf("          {\n", start));
+  assert.ok(start > workflow.indexOf('git checkout --detach "${base_sha}"'));
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "mdview-superseded-"));
+  await writeFile(path.join(directory, "package.json"), JSON.stringify({ version: "1.3.1" }));
+  for (const [branch, skipped] of [["1.3.0", true], ["1.3.1", false], ["1.10.0", false], ["1.2.9", true]]) {
+    const output = path.join(directory, `${branch}.out`);
+    await writeFile(output, "");
+    await exec("bash", ["-euo", "pipefail", "-c", guard], { cwd: directory, env: { ...process.env, HEAD_REF: branch, GITHUB_OUTPUT: output } });
+    assert.equal((await readFile(output, "utf8")).includes("should_release=false"), skipped, branch);
+  }
+});
+
 test("1.2.5 changelog entry produces release-valid notes", async () => {
   const changelog = await readFile(path.join(root, "CHANGELOG.md"), "utf8");
   const heading = "## [1.2.5]";

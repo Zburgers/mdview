@@ -15,13 +15,17 @@
 
 - Frontend app shell: `src/App.tsx`
 - Preview rendering and link handling: `src/components/Preview.tsx`
-- Toolbar and recent files UI: `src/components/Toolbar.tsx`
+- Toolbar: `src/components/Toolbar.tsx`; menus: `src/components/menu/`; recent files: `src/components/HomeScreen.tsx`
+- Source editor: `src/components/SourceEditor.tsx`; settings UI: `src/components/PreferencesDialog.tsx`
+- Theme colours: `src/styles/tokens.css` (every theme must define every token; tests check contrast)
+- Tab and file contents, line endings: `src/lib/documents.ts`
 - Markdown helpers: `src/lib/markdown.ts`
 - Search highlighting: `src/lib/highlight.ts`
 - Link classification: `src/lib/links.ts`
 - Tauri bridge helpers: `src/lib/tauri.ts`
 - Rust commands and settings persistence: `src-tauri/src/lib.rs`
 - Tauri bootstrap: `src-tauri/src/main.rs`
+- Window creation: `build_window` in `src-tauri/src/lib.rs`; Wayland frame: `src-tauri/src/linux_frame.rs` (test X11 too with `GDK_BACKEND=x11`)
 
 ## Working rules
 

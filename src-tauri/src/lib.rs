@@ -1,11 +1,19 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+    time::UNIX_EPOCH,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[cfg(target_os = "linux")]
+mod linux_frame;
 
 static NEXT_MARKDOWN_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -17,10 +25,23 @@ const ALLOWED_ATTACHMENT_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReadFileResponse {
     path: String,
     contents: String,
     lossy: bool,
+    modified_ms: Option<u64>,
+}
+
+/// Files requested while no window could listen for them.
+#[derive(Default)]
+struct OpenRequests(Mutex<OpenRequestState>);
+
+#[derive(Default)]
+struct OpenRequestState {
+    /// Labels of windows whose page is listening. Files sent earlier would be lost.
+    ready: HashSet<String>,
+    waiting: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +53,12 @@ struct AppSettings {
     sync_scroll: bool,
     trusted_html: bool,
     allow_remote_images: bool,
+    word_wrap: bool,
+    code_wrap: bool,
+    page_width: String,
+    document_zoom: f64,
+    interface_size: String,
+    outline_open: bool,
 }
 
 impl Default for AppSettings {
@@ -43,11 +70,19 @@ impl Default for AppSettings {
             sync_scroll: true,
             trusted_html: false,
             allow_remote_images: false,
+            word_wrap: true,
+            code_wrap: true,
+            page_width: "standard".to_string(),
+            document_zoom: 100.0,
+            interface_size: "default".to_string(),
+            outline_open: false,
         }
     }
 }
 
-#[tauri::command]
+// Commands marked `async` run off the main thread. Reading from a slow network
+// mount would otherwise freeze the whole window.
+#[tauri::command(async)]
 fn read_markdown_file(path: String) -> Result<ReadFileResponse, String> {
     let path_buf = normalize_user_file_path(&path)?;
     ensure_markdown_like(&path_buf)?;
@@ -67,7 +102,23 @@ fn read_markdown_file(path: String) -> Result<ReadFileResponse, String> {
         path: path_buf.to_string_lossy().to_string(),
         contents,
         lossy,
+        modified_ms: modified_ms(&metadata),
     })
+}
+
+fn modified_ms(metadata: &fs::Metadata) -> Option<u64> {
+    let elapsed = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
+}
+
+/// Lets the interface notice edits made by other programs. Only documents the
+/// app could open can be inspected, and only their modification time is returned.
+#[tauri::command(async)]
+fn file_modified_ms(path: String) -> Option<u64> {
+    let path = normalize_user_file_path(&path).ok()?;
+    ensure_markdown_like(&path).ok()?;
+    let metadata = fs::metadata(path).ok()?;
+    metadata.is_file().then(|| modified_ms(&metadata)).flatten()
 }
 
 fn read_bounded(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -82,7 +133,7 @@ fn read_bounded(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn allow_markdown_image(
     app: AppHandle,
     markdown_path: String,
@@ -96,6 +147,17 @@ fn allow_markdown_image(
         .to_str()
         .map(str::to_string)
         .ok_or_else(|| "Local image path is not valid UTF-8.".to_string())
+}
+
+#[tauri::command(async)]
+fn resolve_markdown_link_target(
+    markdown_path: String,
+    relative_path: String,
+) -> Result<String, String> {
+    resolve_markdown_link_target_path(Path::new(&markdown_path), &relative_path)?
+        .to_str()
+        .map(str::to_string)
+        .ok_or_else(|| "Markdown link target path is not valid UTF-8.".to_string())
 }
 
 #[tauri::command]
@@ -218,7 +280,7 @@ fn paths_alias(left: &Path, right: &Path) -> Result<bool, String> {
     Ok(path_identity(left)? == path_identity(right)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn paths_alias_command(path: String, other_paths: Vec<String>) -> Result<bool, String> {
     let path = normalize_user_file_path(&path)?;
     for other in other_paths {
@@ -229,39 +291,127 @@ fn paths_alias_command(path: String, other_paths: Vec<String>) -> Result<bool, S
     Ok(false)
 }
 
+fn decode_relative_resource_path(path: &str) -> Result<String, String> {
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes
+                .get(index + 1)
+                .and_then(|byte| (*byte as char).to_digit(16));
+            let low = bytes
+                .get(index + 2)
+                .and_then(|byte| (*byte as char).to_digit(16));
+            let (Some(high), Some(low)) = (high, low) else {
+                return Err("Markdown resource path has invalid percent encoding.".to_string());
+            };
+            decoded.push(((high << 4) | low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+
+    let decoded = String::from_utf8(decoded)
+        .map_err(|_| "Markdown resource path is not valid UTF-8.".to_string())?;
+    if decoded.contains('\0') {
+        return Err("Markdown resource path contains a null byte.".to_string());
+    }
+    Ok(decoded)
+}
+
+fn validate_relative_resource_path(path: &str) -> Result<PathBuf, String> {
+    if path
+        .chars()
+        .any(|character| character == '?' || character == '#')
+    {
+        return Err("Markdown resource path cannot contain a query or fragment.".to_string());
+    }
+    let decoded = decode_relative_resource_path(path)?;
+    if decoded.is_empty()
+        || decoded.starts_with('/')
+        || decoded.starts_with('\\')
+        || decoded.contains('\\')
+        || decoded.contains(':')
+    {
+        return Err("Markdown resource path must be a relative file path.".to_string());
+    }
+
+    let relative_path = PathBuf::from(decoded);
+    if relative_path.is_absolute()
+        || relative_path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err("Markdown resource path must be relative.".to_string());
+    }
+    Ok(relative_path)
+}
+
+fn canonical_markdown_directory(markdown_path: &Path) -> Result<PathBuf, String> {
+    ensure_markdown_like(markdown_path)?;
+    let canonical = markdown_path
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve Markdown file: {error}"))?;
+    if !fs::metadata(&canonical)
+        .map_err(|error| format!("Could not inspect Markdown file: {error}"))?
+        .is_file()
+    {
+        return Err("Markdown path is not a file.".to_string());
+    }
+    ensure_markdown_like(&canonical)?;
+    markdown_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve Markdown directory: {error}"))
+}
+
+fn resolve_markdown_link_target_path(
+    markdown_path: &Path,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
+    let relative_path = validate_relative_resource_path(relative_path)?;
+    let document_directory = canonical_markdown_directory(markdown_path)?;
+    let target = document_directory
+        .join(relative_path)
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve local Markdown link: {error}"))?;
+    ensure_markdown_like(&target)?;
+    if !fs::metadata(&target)
+        .map_err(|error| format!("Could not inspect Markdown link target: {error}"))?
+        .is_file()
+    {
+        return Err("Markdown link target is not a file.".to_string());
+    }
+    Ok(target)
+}
+
 fn resolve_markdown_image_path(markdown_path: &Path, image_path: &str) -> Result<PathBuf, String> {
     const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
     const IMAGE_EXTENSIONS: &[&str] = &[
         "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp",
     ];
 
-    if image_path.is_empty()
-        || image_path.starts_with('/')
-        || image_path.starts_with('\\')
-        || image_path.contains(':')
-        || image_path
-            .chars()
-            .any(|character| character == '?' || character == '#')
-        || image_path.split(['/', '\\']).any(|part| part == "..")
-    {
-        return Err("Markdown image path must be a relative file path.".to_string());
-    }
+    let relative_path = validate_relative_resource_path(image_path)?;
+    let document_directory = canonical_markdown_directory(markdown_path)?;
+    let canonical_image = document_directory
+        .join(relative_path)
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve local Markdown image: {error}"))?;
 
-    let relative_path = Path::new(image_path);
-    if relative_path.is_absolute()
-        || relative_path.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        })
-    {
-        return Err("Markdown image path must stay within the document directory.".to_string());
+    let metadata = fs::metadata(&canonical_image)
+        .map_err(|error| format!("Could not inspect local Markdown image: {error}"))?;
+    if !metadata.is_file() {
+        return Err("Markdown image path is not a file.".to_string());
     }
-
-    let extension = relative_path
+    let extension = canonical_image
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
@@ -270,33 +420,6 @@ fn resolve_markdown_image_path(markdown_path: &Path, image_path: &str) -> Result
         .is_some_and(|extension| IMAGE_EXTENSIONS.contains(&extension))
     {
         return Err("Markdown image path must have a supported image extension.".to_string());
-    }
-
-    ensure_markdown_like(markdown_path)?;
-    if !fs::metadata(markdown_path)
-        .map_err(|error| format!("Could not inspect Markdown file: {error}"))?
-        .is_file()
-    {
-        return Err("Markdown path is not a file.".to_string());
-    }
-    let document_directory = markdown_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve Markdown directory: {error}"))?;
-    let canonical_image = document_directory
-        .join(relative_path)
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve local Markdown image: {error}"))?;
-    if !canonical_image.starts_with(&document_directory) {
-        return Err("Markdown image must be inside the document directory.".to_string());
-    }
-
-    let metadata = fs::metadata(&canonical_image)
-        .map_err(|error| format!("Could not inspect local Markdown image: {error}"))?;
-    if !metadata.is_file() {
-        return Err("Markdown image path is not a file.".to_string());
     }
     if metadata.len() > MAX_IMAGE_BYTES {
         return Err("Markdown image exceeds the 20 MB limit.".to_string());
@@ -315,9 +438,67 @@ fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     save_settings_to_path(&settings_path(&app), &settings)
 }
 
+/// Hands over every file requested so far. Later requests arrive as events.
 #[tauri::command]
-fn startup_open_file() -> Option<String> {
-    cli_file_argument(std::env::args_os().skip(1), None)
+fn startup_open_files(window: WebviewWindow, requests: State<'_, OpenRequests>) -> Vec<String> {
+    let mut requests = requests
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    requests.ready.insert(window.label().to_string());
+    std::mem::take(&mut requests.waiting)
+}
+
+/// Opens a document in its own window.
+#[tauri::command(async)]
+fn open_document_window(app: AppHandle, path: String) -> Result<(), String> {
+    ensure_markdown_like(Path::new(&path))?;
+    static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(1);
+    let label = format!("mdview-{}", NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed));
+    let query: String = tauri::Url::parse_with_params("app://localhost/", [("file", path)])
+        .map_err(|error| format!("Could not describe the document window: {error}"))?
+        .query()
+        .unwrap_or_default()
+        .to_string();
+    build_window(&app, label, format!("index.html?{query}"))
+        .map_err(|error| format!("Could not open a new window: {error}"))
+}
+
+/// Every window uses the size and title in `tauri.conf.json`. They are created
+/// here because the frame depends on the desktop session the app runs in.
+fn build_window(app: &AppHandle, label: String, page: String) -> tauri::Result<()> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    // Only the first window is centred; another would hide it completely.
+    config.center = label == "main";
+    config.label = label;
+    config.url = WebviewUrl::App(page.into());
+    let builder = WebviewWindowBuilder::from_config(app, &config)?.prevent_overflow();
+    #[cfg(target_os = "linux")]
+    {
+        // Windows are built on whichever thread asks, but GDK may only be used
+        // on the main one, so the session type is read once during setup.
+        let native_frame = app.state::<linux_frame::NativeFrame>().0;
+        let builder = if native_frame {
+            builder
+                .transparent(true)
+                .initialization_script(linux_frame::PAGE_MARKER)
+        } else {
+            builder
+        };
+        let window = builder.build()?;
+        if native_frame {
+            linux_frame::apply(&window);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    builder.build()?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -671,8 +852,9 @@ fn write_settings_atomically(path: &Path, contents: &[u8]) -> Result<(), String>
         if path.exists() {
             fs::copy(path, &backup_path)
                 .map_err(|error| format!("Could not create settings backup: {error}"))?;
+            // Windows refuses to flush a file that was opened only for reading.
             OpenOptions::new()
-                .read(true)
+                .write(true)
                 .open(&backup_path)
                 .and_then(|file| file.sync_all())
                 .map_err(|error| format!("Could not flush settings backup: {error}"))?;
@@ -743,30 +925,68 @@ fn sync_settings_directory(path: &Path) {
     }
 }
 
-fn cli_file_argument<I, S>(args: I, cwd: Option<&Path>) -> Option<String>
+/// Collects every document named on a command line. File managers may pass
+/// `file://` URIs instead of paths, and may pass several at once.
+fn cli_file_arguments<I, S>(args: I, cwd: Option<&Path>) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
 {
-    args.into_iter().map(Into::into).find_map(|arg| {
-        let arg = PathBuf::from(arg);
-        let raw = arg.to_string_lossy();
-        if raw.starts_with("--") {
-            return None;
+    args.into_iter()
+        .filter_map(|arg| {
+            let arg = PathBuf::from(arg.into());
+            let raw = arg.to_string_lossy();
+            if raw.starts_with("--") {
+                return None;
+            }
+            let path = if raw.starts_with("file:") {
+                tauri::Url::parse(&raw).ok()?.to_file_path().ok()?
+            } else {
+                arg
+            };
+            let candidate = match cwd {
+                Some(cwd) if path.is_relative() => cwd.join(path),
+                _ => path,
+            };
+            ensure_markdown_like(&candidate).ok()?;
+            Some(candidate.to_string_lossy().to_string())
+        })
+        .collect()
+}
+
+/// Sends files to one window, or keeps them until the first window asks.
+fn deliver_open_requests(app: &AppHandle, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    let windows = window_preference(app);
+    let requests = app.state::<OpenRequests>();
+    let mut requests = requests
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let listening = windows
+        .iter()
+        .find(|window| requests.ready.contains(window.label()));
+    match listening {
+        Some(window) => {
+            let _ = app.emit_to(window.label(), "cli-open-files", files);
         }
+        // The next window to finish loading picks these up.
+        None => requests.waiting.extend(files),
+    }
+}
 
-        let candidate = if arg.is_absolute() {
-            arg
-        } else if let Some(cwd) = cwd {
-            cwd.join(arg)
-        } else {
-            arg
-        };
-
-        ensure_markdown_like(&candidate)
-            .ok()
-            .map(|_| candidate.to_string_lossy().to_string())
-    })
+/// Open windows, best place for a new document first.
+fn window_preference(app: &AppHandle) -> Vec<WebviewWindow> {
+    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    windows.sort_by_key(|window| {
+        (
+            !window.is_focused().unwrap_or(false),
+            window.label() != "main",
+        )
+    });
+    windows
 }
 
 pub fn run() {
@@ -775,34 +995,56 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if let Some(file_path) = cli_file_argument(args, Some(Path::new(&cwd))) {
-                let _ = app.emit("cli-open-file", file_path);
-            }
-
-            if let Some(window) = app.get_webview_window("main") {
+            deliver_open_requests(app, cli_file_arguments(args, Some(Path::new(&cwd))));
+            if let Some(window) = window_preference(app).first() {
+                let _ = window.unminimize();
                 let _ = window.set_focus();
             }
         }));
     }
 
+    let startup_directory = std::env::current_dir().ok();
+    let requests = OpenRequests(Mutex::new(OpenRequestState {
+        ready: HashSet::new(),
+        waiting: cli_file_arguments(std::env::args_os().skip(1), startup_directory.as_deref()),
+    }));
+
     builder
+        .manage(requests)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            #[cfg(target_os = "linux")]
+            app.manage(linux_frame::NativeFrame::detect());
+            build_window(app.handle(), "main".into(), "index.html".into())?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             read_markdown_file,
+            file_modified_ms,
             allow_markdown_image,
+            resolve_markdown_link_target,
             write_markdown_file,
             paths_alias_command,
             load_settings,
             save_settings,
-            startup_open_file,
+            startup_open_files,
+            open_document_window,
             copy_attachment,
             write_attachment_bytes
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running mdview");
+        .build(tauri::generate_context!())
+        .expect("error while building mdview")
+        .run(|_app, _event| {
+            // Finder delivers "Open With" as an event instead of an argument.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                let files = urls.iter().map(|url| url.to_string());
+                deliver_open_requests(_app, cli_file_arguments(files, None));
+            }
+        });
 }
 
 #[cfg(test)]
@@ -841,6 +1083,68 @@ mod tests {
             theme: theme.to_string(),
             ..AppSettings::default()
         }
+    }
+
+    #[test]
+    fn command_line_accepts_paths_uris_and_several_files() {
+        let cwd = Path::new("/work/notes");
+        let files = cli_file_arguments(
+            [
+                "/usr/bin/mdview",
+                "--flag",
+                "relative.md",
+                "/abs/one.markdown",
+                "file:///abs/two%20words.md",
+                "file:///abs/picture.png",
+            ],
+            Some(cwd),
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            files,
+            [
+                "/work/notes/relative.md",
+                "/abs/one.markdown",
+                "/abs/two words.md"
+            ]
+        );
+        #[cfg(not(unix))]
+        assert!(files.iter().any(|file| file.ends_with("relative.md")));
+    }
+
+    #[test]
+    fn modification_time_is_reported_only_for_openable_documents() {
+        let directory = TestDirectory::new();
+        let document = directory.0.join("notes.md");
+        let other = directory.0.join("secret.key");
+        fs::write(&document, "# Notes").expect("write document");
+        fs::write(&other, "secret").expect("write other file");
+
+        let read = read_markdown_file(document.to_string_lossy().to_string()).expect("read");
+        assert!(read.modified_ms.is_some());
+        assert_eq!(
+            file_modified_ms(document.to_string_lossy().to_string()),
+            read.modified_ms
+        );
+        assert_eq!(file_modified_ms(other.to_string_lossy().to_string()), None);
+        assert_eq!(
+            file_modified_ms(directory.0.join("gone.md").to_string_lossy().to_string()),
+            None
+        );
+    }
+
+    #[test]
+    fn settings_from_an_older_version_gain_new_defaults() {
+        let directory = TestDirectory::new();
+        let path = directory.settings_path();
+        fs::write(&path, r#"{"theme":"dark","recentFiles":["/a.md"]}"#).expect("write settings");
+
+        let loaded = load_settings_from_path(&path);
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.recent_files, ["/a.md"]);
+        assert!(loaded.word_wrap && loaded.code_wrap);
+        assert_eq!(loaded.document_zoom, 100.0);
+        assert_eq!(loaded.page_width, "standard");
     }
 
     #[test]
@@ -1074,37 +1378,163 @@ mod tests {
     }
 
     #[test]
-    fn markdown_image_paths_must_be_relative_images_within_the_document_directory() {
+    fn markdown_image_paths_resolve_common_document_relative_resources() {
         let directory = TestDirectory::new();
         let docs = directory.0.join("docs");
         let images = docs.join("images");
+        let assets = directory.0.join("assets");
         fs::create_dir_all(&images).expect("create image directory");
+        fs::create_dir_all(&assets).expect("create parent assets directory");
         let markdown = docs.join("readme.md");
         let image = images.join("diagram.png");
-        let outside = directory.0.join("outside.png");
-        let text = docs.join("notes.md");
+        let parent_image = assets.join("image.png");
+        let spaced_unicode = images.join("snow ☃.png");
+        let text = docs.join("notes.txt");
         fs::write(&markdown, "# Document").expect("write Markdown file");
         fs::write(&image, b"png").expect("write image");
-        fs::write(&outside, b"png").expect("write outside image");
+        fs::write(&parent_image, b"parent png").expect("write parent image");
+        fs::write(&spaced_unicode, b"unicode png").expect("write Unicode image");
         fs::write(&text, "text").expect("write non-image file");
 
-        assert_eq!(
-            resolve_markdown_image_path(&markdown, "images/diagram.png").expect("valid image"),
-            fs::canonicalize(&image).expect("canonical image")
-        );
+        for (input, expected) in [
+            ("image.png", docs.join("image.png")),
+            ("./images/diagram.png", image.clone()),
+            ("../assets/image.png", parent_image.clone()),
+            ("..%2Fassets%2Fimage.png", parent_image),
+            ("images/snow%20%E2%98%83.png", spaced_unicode),
+        ] {
+            if input == "image.png" {
+                fs::write(&expected, b"same directory png").expect("write same directory image");
+            }
+            assert_eq!(
+                resolve_markdown_image_path(&markdown, input).expect("valid image"),
+                fs::canonicalize(expected).expect("canonical image")
+            );
+        }
 
         for path in [
             "https://example.com/image.png".to_string(),
+            "file:///tmp/image.png".to_string(),
+            "asset://localhost/image.png".to_string(),
             image.to_string_lossy().to_string(),
-            "../outside.png".to_string(),
-            "images/../images/diagram.png".to_string(),
-            "notes.md".to_string(),
+            "%2Ftmp%2Fimage.png".to_string(),
+            "C%3A%5Cimage.png".to_string(),
+            "%FF.png".to_string(),
+            "%GG.png".to_string(),
+            "missing.png".to_string(),
+            "images".to_string(),
+            "notes.txt".to_string(),
+            "../docs/notes.txt".to_string(),
+            "image.svg?query".to_string(),
+            "image.svg#fragment".to_string(),
         ] {
             assert!(
                 resolve_markdown_image_path(&markdown, &path).is_err(),
                 "accepted unsafe or non-image path: {path}"
             );
         }
+    }
+
+    #[test]
+    fn markdown_image_paths_require_a_valid_markdown_document() {
+        let directory = TestDirectory::new();
+        let image = directory.0.join("image.png");
+        let not_markdown = directory.0.join("document.pdf");
+        fs::write(&image, b"png").expect("write image");
+        fs::write(&not_markdown, b"document").expect("write unsupported document");
+
+        assert!(resolve_markdown_image_path(&directory.0.join("missing.md"), "image.png").is_err());
+        assert!(resolve_markdown_image_path(&not_markdown, "image.png").is_err());
+        assert!(resolve_markdown_image_path(&directory.0, "image.png").is_err());
+    }
+
+    #[test]
+    fn markdown_link_targets_resolve_document_relative_paths_and_encoded_names() {
+        let directory = TestDirectory::new();
+        let docs = directory.0.join("docs");
+        let guides = docs.join("guides");
+        fs::create_dir_all(&guides).expect("create guides");
+        fs::create_dir_all(directory.0.join("shared")).expect("create shared");
+        let markdown = guides.join("readme.md");
+        let child = guides.join("guide.md");
+        let parent = docs.join("root.markdown");
+        let encoded = guides.join("space and ☃.txt");
+        fs::write(&markdown, "# Document").expect("write Markdown");
+        fs::write(&child, "# Child").expect("write child");
+        fs::write(&parent, "# Parent").expect("write parent");
+        fs::write(&encoded, "encoded target").expect("write encoded name");
+
+        for (input, expected) in [
+            ("guide.md", &child),
+            ("./guide.md", &child),
+            ("../root.markdown", &parent),
+            ("..%2Froot.markdown", &parent),
+            ("space%20and%20%E2%98%83.txt", &encoded),
+        ] {
+            assert_eq!(
+                resolve_markdown_link_target_path(&markdown, input).expect("valid local link"),
+                fs::canonicalize(expected).expect("canonical target")
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_link_targets_reject_invalid_paths_and_documents() {
+        let directory = TestDirectory::new();
+        let docs = directory.0.join("docs");
+        fs::create_dir_all(&docs).expect("create docs");
+        let markdown = docs.join("readme.md");
+        fs::write(&markdown, "# Document").expect("write Markdown");
+        fs::write(docs.join("guide.pdf"), "pdf").expect("write unsupported target");
+        fs::create_dir(docs.join("folder.md")).expect("create directory with Markdown extension");
+
+        for path in [
+            "missing.md",
+            "folder.md",
+            "guide.pdf",
+            "/tmp/guide.md",
+            "\\\\server\\guide.md",
+            "file:///tmp/guide.md",
+            "javascript%3Aalert(1)",
+            "%2Ftmp%2Fguide.md",
+            "%GG.md",
+            "%FF.md",
+            "guide.md#section",
+        ] {
+            assert!(
+                resolve_markdown_link_target_path(&markdown, path).is_err(),
+                "accepted invalid local link target: {path}"
+            );
+        }
+
+        assert!(
+            resolve_markdown_link_target_path(&docs.join("missing.md"), "../docs/readme.md")
+                .is_err()
+        );
+        assert!(resolve_markdown_link_target_path(&docs, "readme.md").is_err());
+        assert!(resolve_markdown_link_target_path(&docs.join("guide.pdf"), "readme.md").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_link_targets_canonicalize_symlink_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let directory = TestDirectory::new();
+        let docs = directory.0.join("docs");
+        let shared = directory.0.join("shared");
+        fs::create_dir_all(&docs).expect("create docs");
+        fs::create_dir_all(&shared).expect("create shared");
+        let markdown = docs.join("readme.md");
+        let target = shared.join("guide.md");
+        fs::write(&markdown, "# Document").expect("write Markdown");
+        fs::write(&target, "# Target").expect("write target");
+        symlink(&target, docs.join("alias.md")).expect("create Markdown alias");
+
+        assert_eq!(
+            resolve_markdown_link_target_path(&markdown, "alias.md").expect("resolve alias"),
+            fs::canonicalize(target).expect("canonical target")
+        );
     }
 
     #[test]
@@ -1128,7 +1558,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn markdown_image_paths_reject_symlinks_outside_the_document_directory() {
+    fn markdown_image_paths_canonicalize_symlink_aliases_and_check_target_extension() {
         use std::os::unix::fs::symlink;
 
         let directory = TestDirectory::new();
@@ -1137,11 +1567,19 @@ mod tests {
         fs::create_dir_all(&images).expect("create image directory");
         let markdown = docs.join("readme.md");
         let outside = directory.0.join("outside.png");
+        let text = directory.0.join("outside.txt");
         fs::write(&markdown, "# Document").expect("write Markdown file");
         fs::write(&outside, b"png").expect("write outside image");
+        fs::write(&text, b"text").expect("write outside text");
         symlink(&outside, images.join("linked.png")).expect("create outside image symlink");
+        symlink(&text, images.join("text.png")).expect("create text alias");
 
-        assert!(resolve_markdown_image_path(&markdown, "images/linked.png").is_err());
+        assert_eq!(
+            resolve_markdown_image_path(&markdown, "images/linked.png")
+                .expect("resolve image alias"),
+            fs::canonicalize(outside).expect("canonical image")
+        );
+        assert!(resolve_markdown_image_path(&markdown, "images/text.png").is_err());
     }
 
     #[test]

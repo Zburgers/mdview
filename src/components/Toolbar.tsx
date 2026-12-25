@@ -1,29 +1,22 @@
-import { type RefObject, useState, useEffect, useRef } from "react";
 import {
-  Columns2,
-  Download,
-  FileCode2,
-  FilePlus2,
-  FileText,
-  FolderOpen,
-  Printer,
-  Save,
-  Search,
-  Settings2,
-  Sparkles,
-  Trash2,
-  Zap,
-  ChevronDown
+  ArrowDown, ArrowUp, ChevronDown, CodeXml, Columns2, FilePlus, FileText, FolderOpen,
+  PanelLeft, Printer, Save, Search, Settings, X
 } from "lucide-react";
+import type { ReactNode, RefObject } from "react";
+import { formatShortcut } from "../lib/platform";
+import { themeLabel } from "../lib/themes";
 import type { ThemePreference, ViewMode } from "../types";
+import { MenuButton, type MenuItem } from "./menu/Menu";
 
 type ToolbarProps = {
+  hasDocument: boolean;
   mode: ViewMode;
   theme: ThemePreference;
+  themeItems: MenuItem[];
   query: string;
-  searchMatchCount: number;
-  syncScroll: boolean;
-  appVersion: string;
+  matchCount: number;
+  activeMatch: number;
+  outlineOpen: boolean;
   onNewFile: () => void;
   onOpen: () => void;
   onSave: () => void;
@@ -31,196 +24,133 @@ type ToolbarProps = {
   onPrint: () => void;
   onOpenSettings: () => void;
   onModeChange: (mode: ViewMode) => void;
-  onThemeChange: (theme: ThemePreference) => void;
   onQueryChange: (query: string) => void;
-  onSyncScrollChange: (enabled: boolean) => void;
+  onStepMatch: (direction: 1 | -1) => void;
+  onToggleOutline: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
 };
 
-const modes: Array<{ value: ViewMode; label: string; icon: typeof FileText }> = [
-  { value: "reader", label: "Reader", icon: FileText },
-  { value: "split", label: "Split", icon: Columns2 },
-  { value: "source", label: "Source", icon: FileCode2 }
-];
-
-const themes: Array<{ value: ThemePreference; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Quartz" },
-  { value: "dark", label: "Graphite" },
-  { value: "paper", label: "Paper" },
-  { value: "midnight", label: "Midnight" },
-  { value: "sage", label: "Sage" },
-  { value: "nordic", label: "Nordic" },
-  { value: "velvet", label: "Velvet" },
-  { value: "crimson", label: "Crimson" }
+const modes: Array<{ value: ViewMode; label: string; shortcut: string; icon: typeof FileText }> = [
+  { value: "reader", label: "Reader", shortcut: "Mod+1", icon: FileText },
+  { value: "split", label: "Split", shortcut: "Mod+2", icon: Columns2 },
+  { value: "source", label: "Source", shortcut: "Mod+3", icon: CodeXml }
 ];
 
 export function Toolbar(props: ToolbarProps) {
+  const { hasDocument, query, matchCount, activeMatch } = props;
+  const searching = query.trim().length > 0;
+
   return (
     <header className="toolbar">
-      <div className="toolbar-actions">
-        <button className="icon-button" title="New Markdown File" onClick={props.onNewFile}>
-          <FilePlus2 size={18} />
-        </button>
-        <button className="icon-button" title="Open Markdown File" onClick={props.onOpen}>
-          <FolderOpen size={18} />
-        </button>
-        <button className="icon-button" title="Save" onClick={props.onSave}>
-          <Save size={18} />
-        </button>
-        <button className="icon-button" title="Save As" onClick={props.onSaveAs}>
-          <Download size={18} />
-        </button>
-        <button className="icon-button" title="Print or Export PDF" onClick={props.onPrint}>
-          <Printer size={18} />
-        </button>
+      <div className="toolbar-group toolbar-start">
+        <ToolButton label="Toggle document outline" shortcut="Mod+Shift+O" pressed={hasDocument && props.outlineOpen} disabled={!hasDocument} onClick={props.onToggleOutline}>
+          <PanelLeft size={18} />
+        </ToolButton>
+        <span className="toolbar-divider" />
+        <ToolButton label="New Markdown File" shortcut="Mod+N" onClick={props.onNewFile}><FilePlus size={18} /></ToolButton>
+        <ToolButton label="Open Markdown File" shortcut="Mod+O" onClick={props.onOpen}><FolderOpen size={18} /></ToolButton>
+        <ToolButton label="Save" shortcut="Mod+S" disabled={!hasDocument} onClick={props.onSave}><Save size={18} /></ToolButton>
+        <ToolButton label="Save As" shortcut="Mod+Shift+S" disabled={!hasDocument} onClick={props.onSaveAs}><SaveAsIcon /></ToolButton>
+        <ToolButton label="Print or Export PDF" shortcut="Mod+P" disabled={!hasDocument} onClick={props.onPrint}><Printer size={18} /></ToolButton>
       </div>
 
-      <div className="toolbar-center">
-        <div className="mode-control" aria-label="View mode">
-          <span className={`mode-indicator mode-${props.mode}`} aria-hidden="true" />
-          {modes.map(({ value, label, icon: Icon }) => (
+      <div className="toolbar-group toolbar-center">
+        <div className="mode-control" role="group" aria-label="View mode">
+          {modes.map(({ value, label, shortcut, icon: Icon }) => (
             <button
-              className={props.mode === value ? "active" : ""}
+              aria-label={label}
+              aria-pressed={props.mode === value}
+              disabled={!hasDocument}
               key={value}
               onClick={() => props.onModeChange(value)}
-              title={label}
+              title={`${label} view (${formatShortcut(shortcut)})`}
+              type="button"
             >
-              <Icon size={15} />
+              <Icon aria-hidden="true" size={15} />
               <span>{label}</span>
             </button>
           ))}
         </div>
       </div>
 
-      <div className="toolbar-right">
-        <label className="search-box">
-          <Search size={16} />
+      <div className="toolbar-group toolbar-end">
+        <div className={`search-box${searching ? " is-active" : ""}`} role="search">
+          <Search aria-hidden="true" size={15} />
           <input
-            ref={props.searchInputRef}
-            value={props.query}
-            placeholder="Search document"
+            aria-label="Search document"
+            disabled={!hasDocument}
             onChange={(event) => props.onQueryChange(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                props.onStepMatch(event.shiftKey ? -1 : 1);
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                props.onQueryChange("");
+                event.currentTarget.blur();
+              }
+            }}
+            placeholder="Search document"
+            ref={props.searchInputRef}
+            spellCheck={false}
+            title={`Search document (${formatShortcut("Mod+F")})`}
+            value={query}
           />
-          {props.query ? <span>{props.searchMatchCount}</span> : null}
-        </label>
-
-        <button
-          className={`sync-toggle ${props.syncScroll ? "active" : ""}`}
-          type="button"
-          aria-pressed={props.syncScroll}
-          title="Sync source and reader scrolling"
-          onClick={() => props.onSyncScrollChange(!props.syncScroll)}
-        >
-          <Zap size={15} />
-          <span>Sync</span>
-        </button>
-
-        <ThemeDropdown theme={props.theme} onThemeChange={props.onThemeChange} />
-
-        <button className="icon-button" title={`Settings and app info, mdview ${props.appVersion}`} onClick={props.onOpenSettings}>
-          <Settings2 size={18} />
-        </button>
+          {searching ? (
+            <>
+              <span aria-live="polite" className={`search-count${matchCount === 0 ? " is-empty" : ""}`}>
+                {matchCount === 0 ? "None" : `${activeMatch + 1}/${matchCount}`}
+              </span>
+              <button aria-label="Previous match" disabled={matchCount === 0} onClick={() => props.onStepMatch(-1)} title="Previous match (Shift+Enter)" type="button"><ArrowUp size={14} /></button>
+              <button aria-label="Next match" disabled={matchCount === 0} onClick={() => props.onStepMatch(1)} title="Next match (Enter)" type="button"><ArrowDown size={14} /></button>
+              <button aria-label="Clear search" onClick={() => props.onQueryChange("")} title="Clear search (Esc)" type="button"><X size={14} /></button>
+            </>
+          ) : null}
+        </div>
+        <span className="toolbar-divider" />
+        <MenuButton align="end" className="theme-button" items={props.themeItems} label="Select Theme" title={`Theme: ${themeLabel(props.theme)}`}>
+          <span aria-hidden="true" className="theme-chip" data-theme={props.theme} />
+          <ChevronDown aria-hidden="true" size={13} />
+        </MenuButton>
+        <ToolButton label="Preferences" shortcut="Mod+," onClick={props.onOpenSettings}><Settings size={18} /></ToolButton>
       </div>
     </header>
   );
 }
 
-type RecentFilesProps = {
-  files: string[];
-  onOpen: (path: string) => void;
-  onClear: () => void;
+type ToolButtonProps = {
+  label: string;
+  shortcut?: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
 };
 
-export function RecentFiles({ files, onOpen, onClear }: RecentFilesProps) {
-  if (files.length === 0) {
-    return null;
-  }
-
+function ToolButton({ label, shortcut, pressed, disabled, onClick, children }: ToolButtonProps) {
   return (
-    <section className="recent-files">
-      <div className="recent-header">
-        <h2>Recent Files</h2>
-        <button className="icon-button" title="Clear recent files" onClick={onClear} style={{ width: 28, height: 28 }}>
-          <Trash2 size={13} />
-        </button>
-      </div>
-      <div className="recent-list">
-        {files.map((file) => (
-          <button key={file} onClick={() => onOpen(file)}>
-            <div className="recent-item-icon" style={{ display: "flex", alignItems: "center", color: "var(--accent)" }}>
-              <FileText size={16} />
-            </div>
-            <div className="recent-item-meta">
-              <span>{file.split(/[\\/]/).pop()}</span>
-              <small title={file}>{file}</small>
-            </div>
-          </button>
-        ))}
-      </div>
-    </section>
+    <button
+      aria-label={label}
+      aria-pressed={pressed}
+      className="icon-button"
+      disabled={disabled}
+      onClick={onClick}
+      title={shortcut ? `${label} (${formatShortcut(shortcut)})` : label}
+      type="button"
+    >
+      {children}
+    </button>
   );
 }
 
-type ThemeDropdownProps = {
-  theme: ThemePreference;
-  onThemeChange: (theme: ThemePreference) => void;
-};
-
-export function ThemeDropdown({ theme, onThemeChange }: ThemeDropdownProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [isOpen]);
-
-  const currentTheme = themes.find((t) => t.value === theme) || themes[0];
-
+/** Lucide has no "save as"; its stacked disks mean "save all" in other apps. */
+function SaveAsIcon() {
   return (
-    <div className="custom-dropdown" ref={containerRef}>
-      <button
-        type="button"
-        className="dropdown-trigger"
-        onClick={() => setIsOpen(!isOpen)}
-        title="Select Theme"
-      >
-        <span className={`theme-swatch theme-swatch-${theme}`} aria-hidden="true" />
-        <span className="dropdown-label">{currentTheme.label}</span>
-        <ChevronDown size={14} className={`chevron-icon ${isOpen ? "open" : ""}`} />
-      </button>
-
-      {isOpen && (
-        <ul className="dropdown-menu">
-          {themes.map((t) => (
-            <li key={t.value}>
-              <button
-                type="button"
-                className={`dropdown-item ${theme === t.value ? "selected" : ""}`}
-                onClick={() => {
-                  onThemeChange(t.value);
-                  setIsOpen(false);
-                }}
-              >
-                <span className={`theme-swatch theme-swatch-${t.value}`} aria-hidden="true" />
-                <span>{t.label}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="18">
+      <path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10.2a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V10" />
+      <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+      <path d="M7 21v-7a1 1 0 0 1 1-1h4" />
+      <path d="M20.4 13.6a1.9 1.9 0 0 1 2 2L17 21l-3 1 1-3Z" />
+    </svg>
   );
 }
-

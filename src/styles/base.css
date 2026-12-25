@@ -1,0 +1,129 @@
+* {
+  box-sizing: border-box;
+}
+
+/* Interface sizes are in rem, so one value scales every menu, tab, and button. */
+html { font-size: 16px; }
+html[data-interface="compact"] { font-size: 14.5px; }
+html[data-interface="large"] { font-size: 18.5px; }
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background: var(--app);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button:disabled,
+[aria-disabled="true"] {
+  opacity: 0.42;
+}
+
+svg { flex: none; }
+
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+::selection { background: color-mix(in srgb, var(--accent-text) 34%, transparent); }
+
+::-webkit-scrollbar { width: 14px; height: 14px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  min-height: 40px;
+  border: 4px solid transparent;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 26%, transparent);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--text) 46%, transparent); }
+
+.spacer { flex: 1; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control);
+  height: var(--control);
+  border-radius: var(--radius);
+  color: var(--text-2);
+}
+.icon-button.is-small { width: 1.5rem; height: 1.5rem; }
+.icon-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.icon-button:active:not(:disabled) { background: var(--press); }
+.icon-button[aria-pressed="true"] { background: var(--selected); color: var(--accent-text); }
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 1rem;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.button:hover:not(:disabled) { background: var(--hover); }
+.button:active:not(:disabled) { background: var(--press); }
+.button.is-accent { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.button.is-accent:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
+.button.is-quiet { border-color: transparent; color: var(--text-2); }
+.button.is-quiet:hover:not(:disabled) { color: var(--text); }
+
+.app-mark { width: 1.375rem; height: 1.375rem; flex: none; }
+.app-mark.is-large { width: 3.25rem; height: 3.25rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,89 @@
+/*
+ * The textarea holds the text, the caret, and undo. The backdrop above it draws
+ * the same characters with line numbers and colour, and gives the sheet its
+ * size. Both must share every property that affects where a line breaks.
+ */
+.source-scroll {
+  --gutter: calc(var(--gutter-digits) * 1ch + 2.25em);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  background: var(--field);
+  font-family: var(--font-code);
+  font-size: calc(14px * var(--doc-zoom, 1));
+  line-height: 1.6;
+}
+.mode-source > .source-scroll { border-right: 0; }
+
+.source-sheet { position: relative; width: max-content; min-width: 100%; min-height: 100%; }
+.source-scroll.is-wrapped .source-sheet { width: 100%; }
+
+.source-pane, .source-backdrop {
+  margin: 0;
+  padding: 1em 1.5em 40vh 0;
+  border: 0;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
+  tab-size: 4;
+  text-align: left;
+  white-space: pre;
+  font-variant-ligatures: none;
+}
+.is-wrapped .source-pane, .is-wrapped .source-backdrop { white-space: pre-wrap; overflow-wrap: break-word; }
+
+.source-pane {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding-left: var(--gutter);
+  overflow: hidden;
+  resize: none;
+  outline: 0;
+  background: transparent;
+  caret-color: var(--text);
+  color: transparent;
+}
+.source-pane::placeholder { color: var(--text-3); opacity: 1; }
+.source-pane::selection { color: transparent; }
+
+.source-backdrop { position: relative; counter-reset: line; color: var(--text); pointer-events: none; }
+.ln { position: relative; padding-left: var(--gutter); }
+.ln::before {
+  position: absolute;
+  left: 0;
+  width: calc(var(--gutter) - 1.25em);
+  color: var(--text-3);
+  content: counter(line);
+  counter-increment: line;
+  text-align: right;
+  opacity: 0.75;
+}
+
+.source-scroll:focus-within .ln.is-current { background: color-mix(in srgb, var(--text) 5%, transparent); box-shadow: 1.5em 0 0 color-mix(in srgb, var(--text) 5%, transparent); }
+.source-scroll:focus-within .ln.is-current::before { color: var(--text); opacity: 1; }
+
+/* Weight is safe here because the code font keeps one advance width. Size,
+   family, and spacing are not: they would move text away from the caret. */
+.tk-heading { color: var(--accent-text); font-weight: 700; }
+.tk-marker { color: var(--hue-number); }
+.tk-code { color: var(--hue-string); }
+.in-code .tk-code { color: var(--text-2); }
+.tk-fence, .tk-meta { color: var(--text-3); }
+.tk-meta-key, .tk-tag { color: var(--hue-attr); }
+.tk-link { color: var(--hue-title); }
+.tk-strong { color: var(--text); font-weight: 700; }
+.tk-math { color: var(--hue-keyword); }
+.tk-mark { background: color-mix(in srgb, var(--mark) 32%, transparent); }
+.source-hit { background: var(--hit); }
+.source-hit.is-current { outline: 2px solid var(--text); outline-offset: 1px; background: var(--hit-current); color: #1d1d1d; }
+
+/* Very large files: the textarea scrolls itself, without line elements. */
+.source-scroll.is-plain { overflow: hidden; }
+.is-plain .source-sheet { width: 100%; height: 100%; }
+.is-plain .source-pane { padding-left: 1.5em; overflow: auto; color: var(--text); }
+.is-plain .source-pane::selection { color: inherit; }

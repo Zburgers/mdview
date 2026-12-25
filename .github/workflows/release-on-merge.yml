@@ -51,6 +51,14 @@ jobs:
           fi
 
           git checkout --detach "${base_sha}"
+          # Merging a newer version branch also closes an older one it contains.
+          current_version="$(jq -r .version package.json)"
+          newest_version="$(printf '%s\n' "${HEAD_REF}" "${current_version}" | sort -V | tail -n 1)"
+          if [[ "${newest_version}" != "${HEAD_REF}" ]]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "main already carries ${current_version}; ${HEAD_REF} was superseded, skipping release."
+            exit 0
+          fi
           {
             echo "should_release=true"
             echo "version=${HEAD_REF}"

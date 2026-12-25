@@ -14,8 +14,8 @@ GitHub Actions runs validation first, then bundles on native runners:
 - Windows builds NSIS.
 - macOS builds `.app` and `.dmg`.
 
-Branch and pull-request runs upload workflow artifacts for validation. Tags that
-match `v*` also publish the installer assets to the GitHub Release.
+Pull requests and branches run validation only. Installers are built when a
+release branch is merged.
 
 Local Linux packaging command:
 
@@ -30,32 +30,30 @@ pnpm tauri build --bundles nsis
 pnpm tauri build --bundles app,dmg
 ```
 
-Automatic release:
+## Releasing
 
-Merge a same-repository branch named `X.Y.Z` into `main`, for example
-`1.2.5`. GitHub Actions updates the application version sources, creates the
-matching `vX.Y.Z` tag, and dispatches the native release build.
+1. Create a branch named `X.Y.Z` in this repository.
+2. Run `node scripts/bump-version.mjs --version X.Y.Z` and write a real
+   `## [X.Y.Z]` section in `CHANGELOG.md`. That section becomes the release text.
+3. Commit, then run `./release.sh --version vX.Y.Z` to push the branch and open
+   its pull request.
+4. Merge it once the `Validate` check passes.
 
-Manual release command:
+The merge starts `.github/workflows/release-on-merge.yml`. It validates the
+merged source, builds every installer, checks the signed updater manifest, then
+creates the `vX.Y.Z` tag and publishes those same files. It never pushes commits
+to `main`.
 
-```bash
-./release.sh --version v1.0.3
-```
+Merging a newer version branch that contains an older, unreleased one releases
+only the newer version.
 
-The release script creates and pushes the annotated tag after validating the
-version sources. The CI release workflow builds and attaches the native
-installers to GitHub.
-
-For a transient build failure, rerun the release workflow for the same
-immutable tag. If the source must change, keep that tag unchanged and advance
-to a new patch version.
-
-A manual release tag must point to a commit already on `main`; otherwise,
-validation stops before packaging.
+If a build fails before the tag exists, fix the branch and merge a new pull
+request. If publishing fails after the tag exists, rerun only the failed job. If
+the source must change after tagging, use the next patch version.
 
 Windows installers use the embedded WebView2 bootstrapper. File associations are
 declared for Markdown and plain text documents in `src-tauri/tauri.conf.json`.
-Linux bundles also ship `src-tauri/packaging/linux/dev.zburgers.mdview.appdata.xml`
+Linux bundles also ship `src-tauri/packaging/linux/dev.zburgers.mdview.metainfo.xml`
 as AppStream metadata, and `scripts/build-linux-bundles.sh` handles the
 generated desktop-entry patch needed for AppImage packaging on the current host.
 

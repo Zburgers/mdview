@@ -1,0 +1,45 @@
+.home-scroll { background: var(--canvas); }
+
+.home {
+  display: grid;
+  grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr);
+  align-items: start;
+  gap: 3.5rem;
+  width: min(100% - 5rem, 64rem);
+  margin: 0 auto;
+  padding: clamp(2rem, 9vh, 6rem) 0 3rem;
+}
+
+.home-intro { padding-top: 0.75rem; }
+.home-intro h1 { margin: 1.125rem 0 0.25rem; font-size: 1.75rem; font-weight: 700; letter-spacing: -0.012em; line-height: 1.15; }
+.home-intro p { margin: 0; color: var(--text-2); font-size: 0.9375rem; }
+.home-actions { display: grid; gap: 0.5rem; justify-items: start; margin: 1.5rem 0; }
+.home-actions .button { justify-content: flex-start; min-width: 13.5rem; min-height: 2.125rem; padding: 0 0.875rem; border-radius: 1.0625rem; }
+.home-actions kbd { margin-left: auto; font: inherit; font-size: 0.8125rem; font-weight: 400; opacity: 0.85; }
+.home-intro .home-version { color: var(--text-3); font-size: 0.8125rem; }
+
+.recent-files { min-width: 0; padding: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius-large); background: var(--page); }
+.recent-header { display: flex; align-items: center; justify-content: space-between; min-height: 2.25rem; padding: 0 0.125rem 0 0.75rem; }
+.recent-header h2 { margin: 0; font-size: 1rem; font-weight: 700; }
+.recent-empty { margin: 0; padding: 0.25rem 0.75rem 0.75rem; color: var(--text-2); }
+.recent-list { margin: 0; padding: 0; list-style: none; }
+.recent-list button {
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) minmax(5rem, 1fr);
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  text-align: left;
+}
+.recent-list button:hover { background: var(--hover); }
+.recent-name, .recent-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-name { color: var(--text); font-weight: 600; }
+.recent-folder { color: var(--text-2); text-align: right; }
+
+@media (max-width: 860px) {
+  .home { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; width: min(100% - 3rem, 40rem); padding-top: 1.5rem; }
+}

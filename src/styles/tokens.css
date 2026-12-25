@@ -1,0 +1,313 @@
+/*
+ * Every theme defines the same tokens. Surfaces step from the window frame to
+ * the page: app < bar < pop for chrome, canvas < page for the document.
+ * tests/frontend/app/themes.test.ts checks the contrast of each pair in use.
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --app: #e6e6e6;
+  --bar: #f8f8f8;
+  --pop: #ffffff;
+  --field: #ffffff;
+  --canvas: #dedede;
+  --page: #ffffff;
+  --code-bg: #f4f4f4;
+  --line: #d5d5d5;
+  --line-strong: #8a8a8a;
+  --text: #1d1d1d;
+  --text-2: #505050;
+  --text-3: #616161;
+  --accent: #0265dc;
+  --accent-hover: #0054b6;
+  --accent-ink: #ffffff;
+  --accent-text: #0054b6;
+  --mark: #ffe680;
+  --mark-ink: #1d1d1d;
+  --hit-current: #ff8f1f;
+  --shadow: rgb(0 0 0 / 18%);
+  --hue-info: #0054b6;
+  --hue-tip: #0d6b4c;
+  --hue-important: #6a2bc4;
+  --hue-warning: #8a4b00;
+  --hue-danger: #b8202a;
+  --hue-neutral: #505050;
+  --hue-comment: #666666;
+  --hue-keyword: #7a22b0;
+  --hue-string: #0d6b3a;
+  --hue-number: #a34100;
+  --hue-title: #0054b6;
+  --hue-type: #775200;
+  --hue-attr: #a3246b;
+}
+
+[data-theme="paper"] {
+  color-scheme: light;
+  --app: #e2d8c5;
+  --bar: #f3ebdc;
+  --pop: #fdf8ee;
+  --field: #fdf8ee;
+  --canvas: #d9cdb7;
+  --page: #fcf7ec;
+  --code-bg: #f3ead9;
+  --line: #d6c9b1;
+  --line-strong: #8c7c62;
+  --text: #2a241b;
+  --text-2: #594e3d;
+  --text-3: #605441;
+  --accent: #9a4410;
+  --accent-hover: #7f360a;
+  --accent-ink: #ffffff;
+  --accent-text: #8a3b0c;
+  --mark: #f5d97a;
+  --mark-ink: #2a241b;
+  --hit-current: #e8842b;
+  --shadow: rgb(74 55 24 / 22%);
+  --hue-info: #1b5688;
+  --hue-tip: #2f6239;
+  --hue-important: #6b3a96;
+  --hue-warning: #854a00;
+  --hue-danger: #a8271f;
+  --hue-neutral: #594e3d;
+  --hue-comment: #6b5f4c;
+  --hue-keyword: #7b2f7d;
+  --hue-string: #3c6321;
+  --hue-number: #96420b;
+  --hue-title: #1b5688;
+  --hue-type: #725000;
+  --hue-attr: #983059;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --app: #1a1a1a;
+  --bar: #2c2c2c;
+  --pop: #343434;
+  --field: #1f1f1f;
+  --canvas: #121212;
+  --page: #2b2b2b;
+  --code-bg: #1b1b1b;
+  --line: #404040;
+  --line-strong: #848484;
+  --text: #ebebeb;
+  --text-2: #b8b8b8;
+  --text-3: #9c9c9c;
+  --accent: #1a6fe0;
+  --accent-hover: #1560c6;
+  --accent-ink: #ffffff;
+  --accent-text: #7ab6ff;
+  --mark: #d9b441;
+  --mark-ink: #1f1800;
+  --hit-current: #ffa63d;
+  --shadow: rgb(0 0 0 / 50%);
+  --hue-info: #7ab6ff;
+  --hue-tip: #6bd3a4;
+  --hue-important: #c8a8ff;
+  --hue-warning: #f3bd5d;
+  --hue-danger: #ff9a94;
+  --hue-neutral: #b8b8b8;
+  --hue-comment: #9c9c9c;
+  --hue-keyword: #d6a6ff;
+  --hue-string: #92d694;
+  --hue-number: #f5b377;
+  --hue-title: #7ab6ff;
+  --hue-type: #ecce7c;
+  --hue-attr: #ff9fc0;
+}
+
+[data-theme="midnight"] {
+  color-scheme: dark;
+  --app: #0b111c;
+  --bar: #172033;
+  --pop: #1f2a41;
+  --field: #0e1523;
+  --canvas: #070b13;
+  --page: #16203a;
+  --code-bg: #0c1320;
+  --line: #2b3851;
+  --line-strong: #64779a;
+  --text: #e6ecf7;
+  --text-2: #afbcd4;
+  --text-3: #92a1bd;
+  --accent: #2468d8;
+  --accent-hover: #1d5ac0;
+  --accent-ink: #ffffff;
+  --accent-text: #86bcff;
+  --mark: #d9b441;
+  --mark-ink: #1f1800;
+  --hit-current: #ffa63d;
+  --shadow: rgb(0 0 0 / 55%);
+  --hue-info: #86bcff;
+  --hue-tip: #6fd4b0;
+  --hue-important: #c3b0ff;
+  --hue-warning: #f1c069;
+  --hue-danger: #ff9c9c;
+  --hue-neutral: #afbcd4;
+  --hue-comment: #92a1bd;
+  --hue-keyword: #c3b0ff;
+  --hue-string: #8fdcab;
+  --hue-number: #f6b886;
+  --hue-title: #86bcff;
+  --hue-type: #ebd189;
+  --hue-attr: #f7a4cc;
+}
+
+[data-theme="nordic"] {
+  color-scheme: dark;
+  --app: #232832;
+  --bar: #323947;
+  --pop: #3b4353;
+  --field: #272d39;
+  --canvas: #1a1f28;
+  --page: #303747;
+  --code-bg: #242a35;
+  --line: #485166;
+  --line-strong: #8591aa;
+  --text: #eceff4;
+  --text-2: #c5ccd9;
+  --text-3: #abb5c6;
+  --accent: #88c0d0;
+  --accent-hover: #9bcfde;
+  --accent-ink: #17222b;
+  --accent-text: #94d0e0;
+  --mark: #d9b441;
+  --mark-ink: #1f1800;
+  --hit-current: #f0b05c;
+  --shadow: rgb(8 11 17 / 45%);
+  --hue-info: #94d0e0;
+  --hue-tip: #afcf9b;
+  --hue-important: #d3b2ce;
+  --hue-warning: #efd196;
+  --hue-danger: #f0a5ac;
+  --hue-neutral: #c5ccd9;
+  --hue-comment: #abb5c6;
+  --hue-keyword: #a9c5e4;
+  --hue-string: #afcf9b;
+  --hue-number: #ddb3d3;
+  --hue-title: #94d0e0;
+  --hue-type: #efd196;
+  --hue-attr: #eeb39c;
+}
+
+[data-theme="sage"] {
+  color-scheme: dark;
+  --app: #131814;
+  --bar: #202823;
+  --pop: #29332d;
+  --field: #171d19;
+  --canvas: #0c100d;
+  --page: #222e26;
+  --code-bg: #151b17;
+  --line: #36423a;
+  --line-strong: #71847a;
+  --text: #e8efe9;
+  --text-2: #b4c2b8;
+  --text-3: #97a89c;
+  --accent: #7cc495;
+  --accent-hover: #90d3a7;
+  --accent-ink: #0d1a12;
+  --accent-text: #93d6aa;
+  --mark: #d9b441;
+  --mark-ink: #1f1800;
+  --hit-current: #f2ab4b;
+  --shadow: rgb(0 0 0 / 48%);
+  --hue-info: #8fc7e0;
+  --hue-tip: #93d6aa;
+  --hue-important: #cdb7ea;
+  --hue-warning: #e8c677;
+  --hue-danger: #f3a49b;
+  --hue-neutral: #b4c2b8;
+  --hue-comment: #97a89c;
+  --hue-keyword: #cdb7ea;
+  --hue-string: #a9d99a;
+  --hue-number: #ecb98a;
+  --hue-title: #8fc7e0;
+  --hue-type: #e8c677;
+  --hue-attr: #efa9bd;
+}
+
+[data-theme="velvet"] {
+  color-scheme: dark;
+  --app: #15111e;
+  --bar: #241d32;
+  --pop: #2e2540;
+  --field: #191424;
+  --canvas: #0c0913;
+  --page: #29203a;
+  --code-bg: #171221;
+  --line: #3d3252;
+  --line-strong: #7f6e9d;
+  --text: #efeaf6;
+  --text-2: #c1b5d4;
+  --text-3: #a697bd;
+  --accent: #7a4fe0;
+  --accent-hover: #6b41cf;
+  --accent-ink: #ffffff;
+  --accent-text: #c9aeff;
+  --mark: #d9b441;
+  --mark-ink: #1f1800;
+  --hit-current: #ffa850;
+  --shadow: rgb(0 0 0 / 52%);
+  --hue-info: #9cbcff;
+  --hue-tip: #83d6b3;
+  --hue-important: #c9aeff;
+  --hue-warning: #efc372;
+  --hue-danger: #ff9dab;
+  --hue-neutral: #c1b5d4;
+  --hue-comment: #a697bd;
+  --hue-keyword: #c9aeff;
+  --hue-string: #9bdcae;
+  --hue-number: #f6b78c;
+  --hue-title: #9cbcff;
+  --hue-type: #ebcf86;
+  --hue-attr: #f8a5d0;
+}
+
+[data-theme="crimson"] {
+  color-scheme: dark;
+  --app: #1a1012;
+  --bar: #2a1b1f;
+  --pop: #352328;
+  --field: #1d1315;
+  --canvas: #0f090a;
+  --page: #301e22;
+  --code-bg: #1a1113;
+  --line: #4a3338;
+  --line-strong: #93707a;
+  --text: #f5ecee;
+  --text-2: #cdb8bd;
+  --text-3: #b39ba1;
+  --accent: #c42f49;
+  --accent-hover: #d43e58;
+  --accent-ink: #ffffff;
+  --accent-text: #ffa3b1;
+  --mark: #d9b441;
+  --mark-ink: #1f1800;
+  --hit-current: #ffa650;
+  --shadow: rgb(0 0 0 / 50%);
+  --hue-info: #9cc4f2;
+  --hue-tip: #8fd3a8;
+  --hue-important: #d5b4f5;
+  --hue-warning: #f0c276;
+  --hue-danger: #ff9b6b;
+  --hue-neutral: #cdb8bd;
+  --hue-comment: #b39ba1;
+  --hue-keyword: #ffa3b1;
+  --hue-string: #a5d8a0;
+  --hue-number: #f4ba88;
+  --hue-title: #9cc4f2;
+  --hue-type: #ecce88;
+  --hue-attr: #e3b1ee;
+}
+
+:root {
+  --font-ui: "Source Sans 3 Variable", "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-code: "Source Code Pro Variable", "Source Code Pro", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --hover: color-mix(in srgb, var(--text) 9%, transparent);
+  --press: color-mix(in srgb, var(--text) 15%, transparent);
+  --hit: color-mix(in srgb, var(--accent-text) 32%, var(--page));
+  --selected: color-mix(in srgb, var(--accent-text) 18%, transparent);
+  --radius: 0.25rem;
+  --radius-large: 0.5rem;
+  --control: 2rem;
+}

@@ -20,7 +20,7 @@ describe("markdown helpers", () => {
   it("normalizes invalid replacement characters into a visible warning", () => {
     const result = normalizeMarkdownText("hello\uFFFDworld");
     expect(result.text).toContain("hello");
-    expect(result.warning).toMatch(/encoding/i);
+    expect(result.warning).toMatch(/not stored as UTF-8/);
   });
 
   it("extracts a user-facing file name", () => {
@@ -131,7 +131,7 @@ describe("markdown helpers", () => {
     const collapsed = new DOMParser().parseFromString(collapsedHtml, "text/html");
     const collapsedCallout = collapsed.querySelector("details.callout");
     expect(collapsedCallout?.hasAttribute("open")).toBe(false);
-    expect(collapsedCallout?.querySelector("summary.callout-title")?.textContent).toBe("tip");
+    expect(collapsedCallout?.querySelector("summary.callout-title")?.textContent).toBe("Tip");
     expect(collapsedCallout?.querySelector(".callout-body")?.textContent?.trim()).toBe("Collapsed body");
   });
 

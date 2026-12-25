@@ -1,11 +1,13 @@
 # mdview
 
-`mdview` is a tiny, fast, local-first Markdown reader for developers, students,
-technical teams, and AI-agent workflows.
+`mdview` is a small, fast, local-first Markdown reader and editor for Linux,
+Windows, and macOS.
 
-The v2 goal is a polished Tauri v2 desktop app for Linux, Windows, and macOS with
-native installers instead of shell-script installation.
+- Reader, split, and source views, with tabs and an outline.
+- GitHub-flavored Markdown plus callouts, footnotes, math, Mermaid diagrams, and
+  highlighted code.
+- Eight themes, page zoom, and print or PDF export.
+- Files stay on your computer. Documents are treated as untrusted and sanitized.
 
-Current status: the Tauri v2 foundation is implemented with reader, split, and
-source modes; sanitized Markdown rendering; Mermaid support; recent files;
-themes; print-to-PDF styling; and Linux `.deb`/`.rpm` bundle validation.
+See [Architecture](Architecture.md), [Packaging and Release](Packaging-and-Release.md),
+and the [Roadmap](Roadmap.md).

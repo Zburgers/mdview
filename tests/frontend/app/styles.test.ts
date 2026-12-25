@@ -1,70 +1,45 @@
-/// <reference types="node" />
-
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readAppCss, ruleFor } from "../../setup/css";
 
-const css = readFileSync(resolve(__dirname, "../../../src/styles.css"), "utf8").replaceAll("\r\n", "\n");
-
-function ruleFor(selector: string) {
-  const selectorStart = css.indexOf(`${selector} {`);
-  if (selectorStart === -1) {
-    return "";
-  }
-
-  const bodyStart = css.indexOf("{", selectorStart);
-  const bodyEnd = css.indexOf("}", bodyStart);
-  return bodyStart === -1 || bodyEnd === -1 ? "" : css.slice(bodyStart + 1, bodyEnd);
-}
-
-function exactRuleFor(selector: string) {
-  const selectorStart = css.lastIndexOf(`\n${selector} {`);
-  if (selectorStart === -1) return "";
-  const bodyStart = css.indexOf("{", selectorStart);
-  const bodyEnd = css.indexOf("}", bodyStart);
-  return bodyStart === -1 || bodyEnd === -1 ? "" : css.slice(bodyStart + 1, bodyEnd);
-}
+const css = readAppCss();
+const rule = (selector: string) => ruleFor(css, selector);
 
 describe("desktop layout CSS", () => {
   it("prevents the webview page from becoming the scroll container", () => {
-    const rootRule = ruleFor("html,\nbody,\n#root");
-    const shellRule = ruleFor(".app-shell");
-    const workspaceRule = ruleFor(".workspace");
-
-    expect(rootRule).toContain("height: 100%");
-    expect(rootRule).toContain("overflow: hidden");
-    expect(shellRule).toContain("height: 100dvh");
-    expect(shellRule).toContain("overflow: hidden");
-    expect(workspaceRule).toContain("overflow: hidden");
+    expect(rule("html, body, #root")).toContain("height: 100%");
+    expect(rule("html, body, #root")).toContain("overflow: hidden");
+    expect(rule(".app-shell")).toContain("height: 100dvh");
+    expect(rule(".app-shell")).toContain("overflow: hidden");
+    expect(rule(".workspace")).toContain("overflow: hidden");
   });
 
   it("keeps scrolling scoped to the markdown panes", () => {
-    const sourceRule = ruleFor(".source-pane");
-    const previewScrollRule = ruleFor(".preview-scroll");
-    const previewRule = ruleFor(".preview");
-
-    expect(sourceRule).toContain("height: 100%");
-    expect(sourceRule).toContain("overflow: auto");
-    expect(previewScrollRule).toContain("height: 100%");
-    expect(previewScrollRule).toContain("overflow: auto");
-    expect(previewRule).toContain("min-height: 100%");
+    for (const pane of [".source-scroll", ".preview-scroll"]) {
+      expect(rule(pane)).toContain("height: 100%");
+      expect(rule(pane)).toContain("overflow: auto");
+    }
   });
 
   it("keeps editor and preview text out of transformed workspace layers", () => {
-    const workspaceRule = ruleFor(".workspace");
-
-    expect(workspaceRule).not.toContain("animation:");
-    expect(workspaceRule).not.toContain("transform:");
+    for (const layer of [".workspace", ".source-scroll", ".source-backdrop", ".preview"]) {
+      expect(rule(layer)).not.toMatch(/animation:|transform:/);
+    }
   });
 
-  it("keeps the settings drawer header fixed while its content scrolls", () => {
-    const panelRule = exactRuleFor(".settings-panel");
-    const contentRule = exactRuleFor(".settings-content");
+  it("keeps the preferences header fixed while its content scrolls", () => {
+    expect(rule(".settings-panel")).toContain("grid-template-rows: auto minmax(0, 1fr)");
+    expect(rule(".settings-panel")).toContain("overflow: hidden");
+    expect(rule(".settings-content")).toContain("overflow-y: auto");
+    expect(rule(".settings-content")).toContain("overscroll-behavior: contain");
+  });
 
-    expect(panelRule).toContain("grid-template-rows: auto minmax(0, 1fr)");
-    expect(panelRule).toContain("overflow: hidden");
-    expect(contentRule).toContain("min-height: 0");
-    expect(contentRule).toContain("overflow-y: auto");
-    expect(contentRule).toContain("overscroll-behavior: contain");
+  it("wraps source text the same way in the textarea and the layer drawn over it", () => {
+    expect(rule(".source-pane, .source-backdrop")).toContain("white-space: pre;");
+    const wrapped = rule(".is-wrapped .source-pane, .is-wrapped .source-backdrop");
+    expect(wrapped).toContain("white-space: pre-wrap");
+    expect(wrapped).toContain("overflow-wrap: break-word");
+    // Anything that changes glyph width would push text away from the caret.
+    const tokens = [...css.matchAll(/\.tk-[\w-]+[^{}]*\{([^}]*)\}/g)].map(([, body]) => body).join("");
+    expect(tokens).not.toMatch(/font-(?!weight)|letter-spacing|padding|margin/);
   });
 });

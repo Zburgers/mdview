@@ -1,326 +1,201 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Cpu, FileText, FolderOpen, Layers, Plus, Printer, RefreshCw, Sparkles, X } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ConfirmDialog, OverwriteDialog, type OverwriteReason } from "./components/ConfirmDialog";
+import { HomeScreen } from "./components/HomeScreen";
 import { WindowTitleBar } from "./components/layout/WindowTitleBar";
-import { Preview } from "./components/Preview";
-import { RecentFiles, Toolbar } from "./components/Toolbar";
-import { defaultSettings } from "./lib/defaults";
-import { getMarkdownFileName, isMarkdownLikePath, normalizeMarkdownText } from "./lib/markdown";
+import { ContextMenu, type MenuItem } from "./components/menu/Menu";
+import type { MenuDefinition } from "./components/menu/MenuBar";
+import { OutlinePanel } from "./components/OutlinePanel";
+import { PreferencesDialog, type PreferencesSection, type UpdateState } from "./components/PreferencesDialog";
+import { Preview, type PreviewMenuRequest } from "./components/Preview";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
+import { SourceEditor, type CaretPosition, type SourceEditorHandle } from "./components/SourceEditor";
+import { StatusBar } from "./components/StatusBar";
+import { TabStrip } from "./components/TabStrip";
+import { Toast, type Notice } from "./components/Toast";
+import { Toolbar } from "./components/Toolbar";
+import { classifyAttachment, markdownForAttachment, relativePosix, sanitizeAttachmentName } from "./lib/attachments";
+import { copyText } from "./lib/clipboard";
+import { defaultSettings, normalizeSettings, stepZoom } from "./lib/defaults";
+import { createEmptyTab, editTab, fileContents, isBlankStartTab, replaceDocument, replaceText, tabFromFile } from "./lib/documents";
+import { errorMessage } from "./lib/errors";
+import { findInText } from "./lib/highlight";
+import { getMarkdownFileName, isMarkdownLikePath } from "./lib/markdown";
+import { scrollToLine, topLine } from "./lib/paneLines";
+import { folderLabel, normalizeFilePath } from "./lib/paths";
+import { detectPlatform } from "./lib/platform";
 import {
   checkForUpdates,
-  getNativeAppVersion,
   copyAttachment,
-  pathsAlias,
+  fileModifiedMs,
+  getNativeAppVersion,
   loadSettings,
-  openMarkdownWindow,
   openMarkdownDialog,
+  openMarkdownWindow,
+  pathsAlias,
   readMarkdownFile,
+  resolveMarkdownLinkTarget,
   saveMarkdownDialog,
   saveSettings,
-  startupOpenFile,
-  writeMarkdownFile,
-  writeAttachmentBytes
+  startupOpenFiles,
+  writeAttachmentBytes,
+  writeMarkdownFile
 } from "./lib/tauri";
-import {
-  classifyAttachment,
-  markdownForAttachment,
-  relativePosix,
-  sanitizeAttachmentName
-} from "./lib/attachments";
-import type { AppSettings, MarkdownDocument, MarkdownTab, ReadFileResponse, ThemePreference, ViewMode } from "./types";
+import { keepHeadingsWithFigures } from "./lib/printLayout";
+import { resolveTheme, themes } from "./lib/themes";
+import { useScrollSync } from "./lib/useScrollSync";
+import { hasOtherWindows, requestWindowClose, setWindowTitle, toggleFullscreenWindow, watchWindowFrame, type WindowFrame } from "./lib/windowControls";
+import { forgetAuthorizedImages } from "./rendering/enhancers/resources";
+import { useMarkdownRender } from "./rendering/useMarkdownRender";
+import type { AppSettings, MarkdownTab, PageWidth, ReadFileResponse, UpdateCheckResult, ViewMode } from "./types";
 import "./styles.css";
 
-
-const initialDocument: MarkdownDocument = {
-  isOpen: false,
-  path: null,
-  name: "Untitled",
-  markdown: "",
-  warning: null,
-  dirty: false
-};
-
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-
-const createInitialTab = (id = "tab-1"): MarkdownTab => ({
-  ...initialDocument,
-  id
-});
+const MAX_RECENT_FILES = 10;
+const DISK_CHECK_MS = 2000;
+const SETTINGS_SAVE_DELAY_MS = 200;
+const PRINT_READY_MS = 8000;
+const PRINT_SETTLE_MS = 150;
+const RELEASES_URL = "https://github.com/Zburgers/mdview/releases";
+const ISSUES_URL = "https://github.com/Zburgers/mdview/issues";
 
 type PendingAction = {
-  label: string;
-  run: () => Promise<void>;
-  saveTabId?: string;
-  saveAllTabs?: boolean;
+  description: string;
+  discardLabel: string;
+  tabIds: string[];
+  run: () => Promise<void> | void;
 };
 
 type PendingHeadingNavigation = { tabId: string; heading: string };
 
-function markdownSavePath(path: string): string {
-  return isMarkdownLikePath(path) ? path : `${path}.md`;
-}
+type OpenContextMenu = { x: number; y: number; label: string; items: MenuItem[] };
 
-function normalizeFilePath(path: string): string {
-  const normalized = path.replaceAll("\\", "/");
-  const prefix = normalized.startsWith("//") ? "//" : normalized.startsWith("/") ? "/" : "";
-  const resolved: string[] = [];
-
-  for (const part of normalized.slice(prefix.length).split("/")) {
-    if (!part || part === ".") continue;
-    if (part === ".." && resolved.length > 0 && resolved.at(-1) !== "..") {
-      resolved.pop();
-    } else if (part !== ".." || !prefix) {
-      resolved.push(part);
-    }
-  }
-
-  const result = `${prefix}${resolved.join("/")}`;
-  return /^[a-z]:\//i.test(result) || result.startsWith("//") ? result.toLowerCase() : result;
-}
+const pageWidthLabels: Array<{ value: PageWidth; label: string }> = [
+  { value: "narrow", label: "Narrow" },
+  { value: "standard", label: "Standard" },
+  { value: "wide", label: "Wide" },
+  { value: "full", label: "Full" }
+];
 
 function isMissingPathError(cause: unknown): boolean {
-  const message = cause instanceof Error ? cause.message : String(cause);
-  return /no such file|not found|does not exist|cannot find|could not find/i.test(message);
+  return /no such file|not found|does not exist|cannot find|could not find/i.test(errorMessage(cause, String(cause)));
 }
 
 export default function App() {
-  const [tabs, setTabs] = useState<MarkdownTab[]>(() => [createInitialTab()]);
-  const [activeTabId, setActiveTabId] = useState("tab-1");
+  const platform = useMemo(() => detectPlatform(), []);
+  const nextTabIdRef = useRef(2);
+  const [tabs, setTabs] = useState<MarkdownTab[]>(() => [createEmptyTab("tab-1")]);
+  const [activeTabId, setActiveTabIdState] = useState("tab-1");
+  // The refs hold the latest committed values, so work that finishes after an
+  // await never acts on the tabs as they were when it started.
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [status, setStatus] = useState<string | null>(null);
-  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [systemDark, setSystemDark] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  const [frame, setFrame] = useState<WindowFrame>({ maximized: false, fullscreen: false });
   const [appVersion, setAppVersion] = useState<string | null>(null);
-  const [pendingActionLabel, setPendingActionLabel] = useState<string | null>(null);
-  const [isResolvingPendingAction, setIsResolvingPendingAction] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [previewMatches, setPreviewMatches] = useState(0);
+  const [activeMatch, setActiveMatch] = useState(0);
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [pendingHeadingNavigation, setPendingHeadingNavigation] = useState<PendingHeadingNavigation | null>(null);
-  const sourceRef = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState<CaretPosition>({ line: 1, column: 1 });
+
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [savingTabId, setSavingTabId] = useState<string | null>(null);
+  const [preferences, setPreferences] = useState<PreferencesSection | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
+  const updateRef = useRef<Extract<UpdateCheckResult, { status: "available" }> | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const pendingActionRef = useRef(pendingAction);
+  pendingActionRef.current = pendingAction;
+  const [isResolvingPendingAction, setIsResolvingPendingAction] = useState(false);
+  const [overwrite, setOverwrite] = useState<{ name: string; reason: OverwriteReason; resolve: (replace: boolean) => void } | null>(null);
+  const [contextMenu, setContextMenu] = useState<OpenContextMenu | null>(null);
+  const [dropActive, setDropActive] = useState(false);
+  // Counts requests, so printing twice in a row still triggers twice. 0 means idle.
+  const [printRequest, setPrintRequest] = useState(0);
+  const requestPrint = useCallback(() => setPrintRequest((count) => count + 1), []);
+
+  const editorRef = useRef<SourceEditorHandle>(null);
+  const sourceScrollRef = useRef<HTMLElement | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const printRef = useRef<HTMLDivElement>(null);
+  const printedRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const pendingActionRef = useRef<PendingAction | null>(null);
-  const dirtyRef = useRef(false);
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
-  const nextTabIdRef = useRef(2);
-  const openPathRequestRef = useRef(0);
-  const tabDragStartYRef = useRef<number | null>(null);
+  const openQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const scrollMemoryRef = useRef(new Map<string, { source: number; preview: number }>());
+  const restoredTabRef = useRef<string | null>(null);
+  const pendingLineRef = useRef<number | null>(null);
+  const warnedDiskChangeRef = useRef(new Map<string, number>());
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const tickedRef = useRef(new Map<string, string>());
 
-  const documentState = useMemo(
-    () => tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? createInitialTab(),
-    [activeTabId, tabs]
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const hasDocument = activeTab.isOpen;
+  const mode = settings.viewMode;
+  const theme = resolveTheme(settings.theme, systemDark);
+  const showSource = hasDocument && mode !== "reader";
+  const showPreview = hasDocument && mode !== "source";
+  const versionLabel = appVersion ? `v${appVersion}` : "Version unavailable";
+  const renderState = useMarkdownRender(activeTab.markdown, settings.allowRemoteImages, activeTab.id);
+  const headings = renderState.status === "success" ? renderState.result.headings : [];
+  const { onSourceScroll, onPreviewScroll } = useScrollSync(
+    sourceScrollRef,
+    previewRef,
+    settings.syncScroll && hasDocument && mode === "split",
+    renderState.status === "success" ? renderState.result.html : null
   );
-  const hasUnsavedTabs = tabs.some((tab) => tab.dirty);
-  const activeHeadingNavigation = pendingHeadingNavigation?.tabId === documentState.id
-    ? pendingHeadingNavigation
-    : null;
-  const completeHeadingNavigation = useCallback(() => {
-    if (activeHeadingNavigation) {
-      setPendingHeadingNavigation((current) => current === activeHeadingNavigation ? null : current);
-    }
-  }, [activeHeadingNavigation]);
+  const sourceMatches = useMemo(
+    () => mode === "source" ? findInText(activeTab.markdown, searchQuery) : [],
+    [activeTab.markdown, mode, searchQuery]
+  );
+  const matchCount = mode === "source" ? sourceMatches.length : previewMatches;
+  const currentMatch = Math.min(activeMatch, Math.max(0, matchCount - 1));
 
-  const actualTheme = settings.theme === "system" ? (systemDark ? "dark" : "light") : settings.theme;
-  const previewTheme = actualTheme === "light" || actualTheme === "paper" ? "light" : "dark";
-  const hasDocument = documentState.isOpen;
-  const appVersionLabel = appVersion ? `v${appVersion}` : "Version unavailable";
-  const searchMatchCount = useMemo(() => {
-    const query = searchQuery.trim();
-    if (!query) {
-      return 0;
-    }
-
-    return (documentState.markdown.match(new RegExp(escapeRegExp(query), "gi")) ?? []).length;
-  }, [documentState.markdown, searchQuery]);
-
-  useEffect(() => {
-    getNativeAppVersion()
-      .then(setAppVersion)
-      .catch(() => setAppVersion(null));
+  const notify = useCallback((text: string, tone: Notice["tone"] = "info") => {
+    setNotice((current) => ({ id: (current?.id ?? 0) + 1, text, tone }));
   }, []);
+  const notifyError = useCallback((cause: unknown, fallback: string) => {
+    notify(errorMessage(cause, fallback), "error");
+  }, [notify]);
+  const dismissNotice = useCallback(() => setNotice(null), []);
+  const showNotice = useCallback((text: string) => notify(text), [notify]);
 
-  useEffect(() => {
-    loadSettings()
-      .then((loaded) => setSettings({ ...defaultSettings, ...loaded }))
-      .catch(() => setSettings(defaultSettings))
-      .finally(() => setSettingsLoaded(true));
+  const updateTabs = useCallback((update: (current: MarkdownTab[]) => MarkdownTab[]) => {
+    tabsRef.current = update(tabsRef.current);
+    setTabs(tabsRef.current);
   }, []);
-
-  useEffect(() => {
-    if (!settingsLoaded) {
-      return;
-    }
-
-    saveSettings(settings).catch(() => undefined);
-  }, [settings, settingsLoaded]);
-
-  useEffect(() => {
-    if (pendingHeadingNavigation && pendingHeadingNavigation.tabId !== documentState.id) {
-      setPendingHeadingNavigation(null);
-    }
-  }, [documentState.id, pendingHeadingNavigation]);
-
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const update = () => setSystemDark(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
+  const updateTab = useCallback((tabId: string, update: (tab: MarkdownTab) => MarkdownTab) => {
+    updateTabs((current) => current.map((tab) => tab.id === tabId ? update(tab) : tab));
+  }, [updateTabs]);
+  const selectTab = useCallback((tabId: string) => {
+    if (activeTabIdRef.current === tabId) return;
+    activeTabIdRef.current = tabId;
+    setActiveTabIdState(tabId);
+    setSearchQuery("");
+    setActiveMatch(0);
+    setActiveHeadingId(null);
   }, []);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = actualTheme;
-    document.title = `${documentState.dirty ? "* " : ""}${documentState.name} - mdview`;
-  }, [actualTheme, documentState.dirty, documentState.name]);
-
-  useEffect(() => {
-    dirtyRef.current = tabs.some((tab) => tab.dirty);
-  }, [tabs]);
-
-  useEffect(() => {
-    const unlistenPromise = listen<{ paths: string[] }>("tauri://drag-drop", (event) => {
-      const candidate = event.payload.paths.find(isMarkdownLikePath);
-      if (candidate && event.payload.paths.length === 1) {
-        void openExternalPath(candidate);
-        return;
-      }
-      // If multiple or non-markdown paths, treat as attachment drops if doc is open
-      if (documentState.isOpen && event.payload.paths.length > 0) {
-        void handleDroppedPaths(event.payload.paths);
-        return;
-      }
-      if (candidate) void openExternalPath(candidate);
-    });
-    return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
-    };
-  }, [documentState.isOpen, documentState.path, documentState.markdown]);
-
-  useEffect(() => {
-    const unlistenPromise = listen<string>("cli-open-file", (event) => {
-      const filePath = event.payload;
-      if (filePath) {
-        void openExternalPath(filePath);
-      }
-    });
-
-    void unlistenPromise.then(() => {
-      const queryFile = new URLSearchParams(window.location.search).get("file");
-      if (queryFile) {
-        void openExternalPath(queryFile);
-        return;
-      }
-
-      void startupOpenFile()
-        .then((filePath) => {
-          if (filePath) {
-            void openExternalPath(filePath);
-          }
-        })
-        .catch(() => undefined);
-    });
-
-    return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
-    };
+  const updateSettings = useCallback((update: Partial<AppSettings>) => {
+    setSettings((current) => ({ ...current, ...update }));
   }, []);
-
-  useEffect(() => {
-    const appWindow = getCurrentWindow();
-    const destroyWindow = async () => {
-      try {
-        await appWindow.destroy();
-      } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : "Could not close the window.");
-      }
-    };
-
-    const unlistenPromise = appWindow.onCloseRequested(async (event) => {
-      if (!dirtyRef.current) {
-        return;
-      }
-
-      event.preventDefault();
-      await queuePendingAction("close this window", async () => {
-        await destroyWindow();
-      }, undefined, true);
-    });
-
-    return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
-    };
+  const rememberRecent = useCallback((path: string) => {
+    setSettings((current) => ({
+      ...current,
+      recentFiles: [path, ...current.recentFiles.filter((file) => file !== path)].slice(0, MAX_RECENT_FILES)
+    }));
   }, []);
-
-  useEffect(() => {
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasUnsavedTabs) {
-        return;
-      }
-
-      event.preventDefault();
-      event.returnValue = "";
-    };
-
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasUnsavedTabs]);
-
-  const emptyState = useMemo(() => !hasDocument, [hasDocument]);
-
-  useEffect(() => {
-    if (settings.viewMode === "source" && hasDocument) {
-      sourceRef.current?.focus();
-    }
-  }, [hasDocument, settings.viewMode]);
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod) {
-        return;
-      }
-
-      switch (event.key.toLowerCase()) {
-        case "n":
-          event.preventDefault();
-          handleNewFile();
-          break;
-        case "o":
-          event.preventDefault();
-          void handleOpen();
-          break;
-        case "s":
-          event.preventDefault();
-          if (event.shiftKey) {
-            void handleSaveAs();
-          } else {
-            void handleSave();
-          }
-          break;
-        case "p":
-          event.preventDefault();
-          handlePrint();
-          break;
-        case "f":
-          event.preventDefault();
-          searchInputRef.current?.focus();
-          break;
-        case ",":
-          event.preventDefault();
-          setSettingsOpen(true);
-          break;
-        default:
-          break;
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [documentState, settings]);
+  const forgetRecent = useCallback((path: string) => {
+    setSettings((current) => ({ ...current, recentFiles: current.recentFiles.filter((file) => file !== path) }));
+  }, []);
 
   function nextTabId() {
     const id = `tab-${nextTabIdRef.current}`;
@@ -328,945 +203,1217 @@ export default function App() {
     return id;
   }
 
-  function updateActiveDocument(update: (current: MarkdownTab) => MarkdownTab) {
-    setTabs((currentTabs) =>
-      currentTabs.map((tab) => (tab.id === activeTabId ? update(tab) : tab))
-    );
+  function currentTab(): MarkdownTab {
+    return tabsRef.current.find((tab) => tab.id === activeTabIdRef.current) ?? tabsRef.current[0];
   }
 
-  function isEmptyCleanStartupTab(tab: MarkdownTab) {
-    return !tab.isOpen && !tab.dirty && tab.path === null && tab.markdown.length === 0;
-  }
+  // ---- Settings, window, and theme ----------------------------------------
 
-  function openDocumentInTab(response: ReadFileResponse, preferredTabId?: string): string {
-    const normalized = normalizeMarkdownText(response.contents);
-    const nextDocument: Omit<MarkdownTab, "id"> = {
-      isOpen: true,
-      path: response.path,
-      name: getMarkdownFileName(response.path),
-      markdown: normalized.text,
-      warning: response.lossy ? normalized.warning : null,
-      dirty: false
+  useEffect(() => {
+    getNativeAppVersion().then(setAppVersion).catch(() => setAppVersion(null));
+    loadSettings()
+      .then((loaded) => setSettings(normalizeSettings(loaded)))
+      .catch(() => setSettings(defaultSettings))
+      .finally(() => setSettingsLoaded(true));
+    return watchWindowFrame(setFrame);
+  }, []);
+
+  const unsavedSettingsRef = useRef<AppSettings | null>(null);
+  const flushSettings = useCallback(async () => {
+    const pending = unsavedSettingsRef.current;
+    unsavedSettingsRef.current = null;
+    if (pending) await saveSettings(pending).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    unsavedSettingsRef.current = settings;
+    const timer = setTimeout(() => void flushSettings(), SETTINGS_SAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [flushSettings, settings, settingsLoaded]);
+
+  useEffect(() => {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const small = window.matchMedia("(max-width: 760px)");
+    const update = () => {
+      setSystemDark(dark.matches);
+      setNarrow(small.matches);
     };
+    update();
+    dark.addEventListener("change", update);
+    small.addEventListener("change", update);
+    return () => {
+      dark.removeEventListener("change", update);
+      small.removeEventListener("change", update);
+    };
+  }, []);
 
-    const currentExisting = tabsRef.current.find((tab) => tab.id === preferredTabId) ?? tabsRef.current.find(
-      (tab) => tab.path !== null && normalizeFilePath(tab.path) === normalizeFilePath(response.path)
-    );
-    const currentActiveTab = tabsRef.current.find((tab) => tab.id === activeTabId);
-    const tabId = currentExisting?.id ?? (
-      currentActiveTab && isEmptyCleanStartupTab(currentActiveTab) ? currentActiveTab.id : nextTabId()
-    );
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.dataset.interface = settings.interfaceSize;
+    root.dataset.platform = platform;
+    root.dataset.frame = frame.fullscreen ? "fullscreen" : frame.maximized ? "maximized" : "normal";
+  }, [frame, platform, settings.interfaceSize, theme]);
 
-    setTabs((currentTabs) => {
-      const existing = currentTabs.find((tab) => tab.id === preferredTabId) ?? currentTabs.find(
-        (tab) => tab.path !== null && normalizeFilePath(tab.path) === normalizeFilePath(response.path)
-      );
-      if (existing) {
-        setActiveTabId(existing.id);
-        if (existing.dirty) {
-          return currentTabs;
-        }
-        return currentTabs.map((tab) => (tab.id === existing.id ? { ...nextDocument, id: existing.id } : tab));
-      }
+  useEffect(() => {
+    const title = hasDocument ? `${activeTab.dirty ? "* " : ""}${activeTab.name} - mdview` : "mdview";
+    document.title = title;
+    void setWindowTitle(title).catch(() => undefined);
+  }, [activeTab.dirty, activeTab.name, hasDocument]);
 
-      const activeTab = currentTabs.find((tab) => tab.id === activeTabId);
-      if (activeTab && isEmptyCleanStartupTab(activeTab)) {
-        setActiveTabId(activeTab.id);
-        return currentTabs.map((tab) => (tab.id === activeTabId ? { ...nextDocument, id: activeTabId } : tab));
-      }
-
-      setActiveTabId(tabId);
-      return [...currentTabs, { ...nextDocument, id: tabId }];
-    });
-
-    setSettings((current) => ({
-      ...current,
-      recentFiles: [response.path, ...current.recentFiles.filter((file) => file !== response.path)].slice(0, 10)
-    }));
-    setSearchQuery("");
-    setStatus(null);
-    return tabId;
-  }
-
-  async function openPath(path: string, heading?: string): Promise<"opened" | "missing" | "failed" | "stale"> {
-    const requestId = ++openPathRequestRef.current;
-    setPendingHeadingNavigation(null);
-    if (!isMarkdownLikePath(path)) {
-      setStatus("Only Markdown or text-like files can be opened.");
-      return "failed";
-    }
-
-    try {
-      const existingBeforeRead = await findOpenTabForPath(path);
-      if (requestId !== openPathRequestRef.current) return "stale";
-      if (existingBeforeRead?.dirty) {
-        focusOpenTab(existingBeforeRead, path);
-        if (heading) setPendingHeadingNavigation({ tabId: existingBeforeRead.id, heading });
-        return "opened";
-      }
-
-      const response = await readMarkdownFile(path);
-      if (requestId !== openPathRequestRef.current) return "stale";
-      const existingAfterRead = await findOpenTabForPath(response.path);
-      if (requestId !== openPathRequestRef.current) return "stale";
-      if (existingAfterRead?.dirty) {
-        focusOpenTab(existingAfterRead, response.path);
-        if (heading) setPendingHeadingNavigation({ tabId: existingAfterRead.id, heading });
-        return "opened";
-      }
-      const tabId = openDocumentInTab(response, existingAfterRead?.id ?? existingBeforeRead?.id);
-      if (heading && requestId === openPathRequestRef.current) {
-        setPendingHeadingNavigation({ tabId, heading });
-      }
-      return "opened";
-    } catch (cause) {
-      if (requestId === openPathRequestRef.current) {
-        if (isMissingPathError(cause)) return "missing";
-        setStatus(cause instanceof Error ? cause.message : "Could not open file.");
-        return "failed";
-      }
-      return "stale";
-    }
-  }
+  // ---- Opening documents ---------------------------------------------------
 
   async function findOpenTabForPath(path: string): Promise<MarkdownTab | undefined> {
-    for (const candidate of tabsRef.current) {
-      if (!candidate.path) continue;
-      if (normalizeFilePath(candidate.path) === normalizeFilePath(path)) {
-        return tabsRef.current.find((tab) => tab.id === candidate.id);
-      }
-      if (await pathsAlias(path, [candidate.path])) {
-        return tabsRef.current.find((tab) => tab.id === candidate.id && tab.path !== null);
-      }
+    const open = tabsRef.current.filter((tab) => tab.path !== null);
+    const direct = open.find((tab) => normalizeFilePath(tab.path as string) === normalizeFilePath(path));
+    if (direct) return direct;
+    for (const candidate of open) {
+      const aliased = await pathsAlias(path, [candidate.path as string]).catch(() => false);
+      if (aliased) return tabsRef.current.find((tab) => tab.id === candidate.id && tab.path !== null);
     }
     return undefined;
   }
 
-  function focusOpenTab(tab: MarkdownTab, recentPath: string) {
-    setActiveTabId(tab.id);
-    setSettings((current) => ({
-      ...current,
-      recentFiles: [recentPath, ...current.recentFiles.filter((file) => file !== recentPath)].slice(0, 10)
-    }));
-    setSearchQuery("");
-    setStatus(null);
+  function showFileInTab(response: ReadFileResponse, existingId?: string): string {
+    const active = currentTab();
+    const id = existingId ?? (isBlankStartTab(active) ? active.id : nextTabId());
+    const document = tabFromFile(response, id);
+    updateTabs((current) => current.some((tab) => tab.id === id)
+      ? current.map((tab) => tab.id === id ? replaceDocument(tab, document) : tab)
+      : [...current, document]);
+    selectTab(id);
+    rememberRecent(response.path);
+    return id;
   }
 
-  async function openExternalPath(path: string) {
+  /** Opens run one after another, so several files opened together all arrive. */
+  function openPath(path: string, heading?: string): Promise<"opened" | "missing" | "failed"> {
+    const result = openQueueRef.current.then(() => openPathNow(path, heading));
+    openQueueRef.current = result.catch(() => undefined);
+    return result;
+  }
+
+  async function openPathNow(path: string, heading?: string): Promise<"opened" | "missing" | "failed"> {
     if (!isMarkdownLikePath(path)) {
-      setStatus("Only Markdown or text-like files can be opened.");
-      return;
+      notify("Only Markdown or text-like files can be opened.", "error");
+      return "failed";
     }
-
-    await openPath(path);
-  }
-
-  function resetToNewFile() {
-    const nextDocument: Omit<MarkdownTab, "id"> = {
-      isOpen: true,
-      path: null,
-      name: "Untitled",
-      markdown: "",
-      warning: null,
-      dirty: false
+    const focusExisting = (tab: MarkdownTab) => {
+      selectTab(tab.id);
+      rememberRecent(tab.path ?? path);
+      setPendingHeadingNavigation(heading ? { tabId: tab.id, heading } : null);
+      return "opened" as const;
     };
-    const activeTab = tabs.find((tab) => tab.id === activeTabId);
-    if (activeTab && isEmptyCleanStartupTab(activeTab)) {
-      updateActiveDocument((current) => ({ ...nextDocument, id: current.id }));
-    } else {
-      const id = nextTabId();
-      setTabs((currentTabs) => [...currentTabs, { ...nextDocument, id }]);
-      setActiveTabId(id);
+
+    try {
+      const before = await findOpenTabForPath(path);
+      if (before?.dirty) return focusExisting(before);
+      const response = await readMarkdownFile(path);
+      const after = await findOpenTabForPath(response.path);
+      if (after?.dirty) return focusExisting(after);
+      const tabId = showFileInTab(response, after?.id ?? before?.id);
+      setPendingHeadingNavigation(heading ? { tabId, heading } : null);
+      return "opened";
+    } catch (cause) {
+      if (isMissingPathError(cause)) return "missing";
+      notifyError(cause, "Could not open file.");
+      return "failed";
     }
-    setSearchQuery("");
-    setStatus(null);
-    updateSettings({ viewMode: "source" });
   }
 
-  async function queuePendingAction(
-    label: string,
-    run: () => Promise<void>,
-    saveTabId?: string,
-    saveAllTabs = false
-  ) {
-    pendingActionRef.current = { label, run, saveTabId, saveAllTabs };
-    setPendingActionLabel(label);
-    setIsResolvingPendingAction(false);
+  async function openAndReport(path: string) {
+    if (await openPath(path) !== "missing") return;
+    forgetRecent(path);
+    notify(`${getMarkdownFileName(path)} is no longer at that location.`, "error");
   }
 
-  function clearPendingAction() {
-    pendingActionRef.current = null;
-    setPendingActionLabel(null);
-    setIsResolvingPendingAction(false);
-  }
-
-  async function guardDocumentTransition(label: string, run: () => Promise<void>) {
-    if (!documentState.dirty) {
-      await run();
-      return;
-    }
-
-    await queuePendingAction(label, run);
-  }
-
-  async function runPendingAction() {
-    const pending = pendingActionRef.current;
-    if (!pending) {
-      return;
-    }
-
-    clearPendingAction();
-    await pending.run();
-  }
-
-  function handleNewFile() {
-    void guardDocumentTransition("create a new file", async () => {
-      resetToNewFile();
-    });
+  async function openAll(paths: string[]) {
+    for (const path of paths) await openAndReport(path);
   }
 
   async function handleOpen() {
-    const selected = await openMarkdownDialog();
-    if (selected) {
-      await openPath(selected);
+    try {
+      const selected = await openMarkdownDialog();
+      if (selected) await openAndReport(selected);
+    } catch (cause) {
+      notifyError(cause, "Could not show the file picker.");
     }
   }
 
+  function handleNewFile() {
+    const active = currentTab();
+    const id = isBlankStartTab(active) ? active.id : nextTabId();
+    updateTabs((current) => current.some((tab) => tab.id === id)
+      ? current.map((tab) => tab.id === id ? createEmptyTab(id, true) : tab)
+      : [...current, createEmptyTab(id, true)]);
+    selectTab(id);
+    // An empty document has nothing to read, so make sure there is somewhere to type.
+    setSettings((current) => current.viewMode === "reader" ? { ...current, viewMode: "source" } : current);
+    requestAnimationFrame(() => editorRef.current?.focus());
+  }
+
+  // ---- Saving --------------------------------------------------------------
+
   async function isPathOwnedByAnotherTab(path: string, tabId: string): Promise<boolean> {
-    const target = markdownSavePath(path);
+    const target = isMarkdownLikePath(path) ? path : `${path}.md`;
     const otherPaths = tabsRef.current
       .filter((tab) => tab.id !== tabId && tab.path !== null)
       .map((tab) => tab.path as string);
     return pathsAlias(target, otherPaths);
   }
 
-  function updateTabAfterSave(tabId: string, savedPath: string, contents: string): boolean {
-    const hasNewerEdits = tabsRef.current.find((tab) => tab.id === tabId)?.markdown !== contents;
-    setTabs((currentTabs) =>
-      currentTabs.map((tab) =>
-        tab.id === tabId
-          ? {
-              ...tab,
-              path: savedPath,
-              name: getMarkdownFileName(savedPath),
-              dirty: tab.markdown !== contents
-            }
-          : tab
-      )
-    );
-    return !hasNewerEdits;
+  async function diskTime(path: string): Promise<number | null> {
+    return await Promise.resolve(fileModifiedMs(path)).catch(() => null) ?? null;
   }
 
-  async function saveTab(tabId: string, forceSaveAs = false): Promise<boolean> {
-    const target = tabs.find((tab) => tab.id === tabId);
-    if (!target) {
-      return false;
-    }
+  /** Saves run one after another, so each one sees what the last one wrote. */
+  function inSaveOrder<T>(work: () => Promise<T>): Promise<T> {
+    const result = saveQueueRef.current.then(work);
+    saveQueueRef.current = result.catch(() => undefined);
+    return result;
+  }
 
-    let path = target.path;
-    if (!path || forceSaveAs) {
-      path = await saveMarkdownDialog(target.path);
-      if (!path) {
-        setStatus("Save canceled.");
-        return false;
-      }
-    }
+  /** Writes a snapshot, then records it. Returns false when newer edits are still unsaved. */
+  async function writeTab(tab: MarkdownTab, path: string, markdown: string): Promise<boolean> {
+    const savedPath = await writeMarkdownFile(path, fileContents(tab, markdown));
+    const modifiedMs = await diskTime(savedPath);
+    updateTab(tab.id, (current) => ({
+      ...current,
+      path: savedPath,
+      name: getMarkdownFileName(savedPath),
+      savedMarkdown: markdown,
+      modifiedMs,
+      warning: null,
+      lossy: false,
+      dirty: current.markdown !== markdown
+    }));
+    return !tabsRef.current.find((candidate) => candidate.id === tab.id)?.dirty;
+  }
+
+  function askToOverwrite(name: string, reason: OverwriteReason): Promise<boolean> {
+    return new Promise((resolve) => setOverwrite({ name, reason, resolve }));
+  }
+
+  async function confirmOverwrite(tab: MarkdownTab): Promise<boolean> {
+    if (!tab.path) return true;
+    const onDisk = tab.modifiedMs === null ? null : await diskTime(tab.path);
+    if (onDisk !== null && onDisk !== tab.modifiedMs && !(await askToOverwrite(tab.name, "changed"))) return false;
+    return !tab.lossy || askToOverwrite(tab.name, "encoding");
+  }
+
+  function saveTab(tabId: string, forceSaveAs = false): Promise<boolean> {
+    return inSaveOrder(() => saveTabNow(tabId, forceSaveAs));
+  }
+
+  async function saveTabNow(tabId: string, forceSaveAs: boolean): Promise<boolean> {
+    const opened = tabsRef.current.find((tab) => tab.id === tabId);
+    if (!opened?.isOpen) return false;
 
     try {
-      if (await isPathOwnedByAnotherTab(path, target.id)) {
-        setStatus("That file is already open in another tab.");
+      let path = opened.path;
+      let namedByDialog = true;
+      if (!path || forceSaveAs) {
+        const chosen = await saveMarkdownDialog(opened.path);
+        if (!chosen) return false;
+        path = isMarkdownLikePath(chosen) ? chosen : `${chosen}.md`;
+        namedByDialog = path === chosen;
+      } else if (!(await confirmOverwrite(opened))) {
         return false;
       }
-      const savedPath = await writeMarkdownFile(path, target.markdown);
-      const savedCurrentContents = updateTabAfterSave(target.id, savedPath, target.markdown);
-      if (!target.path || forceSaveAs) {
-        setSettings((current) => ({
-          ...current,
-          recentFiles: [savedPath, ...current.recentFiles.filter((file) => file !== savedPath)].slice(0, 10)
-        }));
+      if (await isPathOwnedByAnotherTab(path, tabId)) {
+        notify("That file is already open in another tab.", "error");
+        return false;
       }
-      setStatus(savedCurrentContents ? "Saved." : "Saved, but newer edits remain unsaved.");
-      return savedCurrentContents;
+      // The system dialog asked about the name as typed, not the one with ".md" added.
+      if (!namedByDialog && await diskTime(path) !== null && !(await askToOverwrite(getMarkdownFileName(path), "exists"))) return false;
+
+      const target = tabsRef.current.find((tab) => tab.id === tabId);
+      if (!target) return false;
+      setSavingTabId(tabId);
+      const savedAll = await writeTab(target, path, target.markdown);
+      if (!target.path || forceSaveAs) {
+        const saved = tabsRef.current.find((tab) => tab.id === tabId)?.path;
+        if (saved) rememberRecent(saved);
+      }
+      notify(savedAll ? "Saved." : "Saved, but newer edits remain unsaved.");
+      return savedAll;
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : "Could not save file.");
+      notifyError(cause, "Could not save file.");
       return false;
+    } finally {
+      setSavingTabId(null);
     }
-  }
-
-  async function handleSave(): Promise<boolean> {
-    return saveTab(documentState.id);
-  }
-
-  async function handleSaveAs(): Promise<boolean> {
-    return saveTab(documentState.id, true);
-  }
-
-  function handlePrint() {
-    if (!hasDocument) {
-      return;
-    }
-
-    const previousMode = settings.viewMode;
-    if (previousMode === "source") {
-      updateSettings({ viewMode: "reader" });
-      requestAnimationFrame(() => {
-        window.print();
-        updateSettings({ viewMode: previousMode });
-      });
-    } else {
-      window.print();
-    }
-  }
-
-  function updateSettings(update: Partial<AppSettings>) {
-    setSettings((current) => ({ ...current, ...update }));
   }
 
   async function handleToggleTask(line: number) {
-    const lines = documentState.markdown.split("\n");
-    if (line < 0 || line >= lines.length) return;
+    const tab = currentTab();
+    const lines = tab.markdown.split("\n");
     const original = lines[line];
-    const toggled = original.replace(
-      /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]/,
-      (_m: string, prefix: string, mark: string) =>
-        `${prefix}[${mark.trim().toLowerCase() === "x" ? " " : "x"}]`
+    if (original === undefined) return;
+    lines[line] = original.replace(
+      /^((?:[ \t]*>)*\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]/,
+      (_match, prefix: string, mark: string) => `${prefix}[${mark === " " ? "x" : " "}]`
     );
-    if (toggled === original) return;
-    lines[line] = toggled;
-    const nextMarkdown = lines.join("\n");
-    updateActiveDocument((current) => ({ ...current, markdown: nextMarkdown, dirty: true }));
-    if (documentState.path) {
-      try {
-        const savedPath = await writeMarkdownFile(documentState.path, nextMarkdown);
-        const savedCurrentContents = updateTabAfterSave(documentState.id, savedPath, nextMarkdown);
-        if (!savedCurrentContents) {
-          setStatus("Saved, but newer edits remain unsaved.");
-        }
-      } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : "Could not save checkbox state.");
-      }
-    }
-  }
-
-  async function handleOpenWikilink(target: string, heading?: string) {
-    if (!target) return;
-    // Wikilinks resolve beside the current note before using the recent-file list.
-    if (documentState.path) {
-      const baseDir = documentState.path.split(/[\\/]/).slice(0, -1).join("/");
-      for (const g of [`${baseDir}/${target}.md`, `${baseDir}/${target}`]) {
-        const outcome = isMarkdownLikePath(g) ? await openPath(g, heading) : "missing";
-        if (outcome !== "missing") return;
-      }
-    }
-
-    const candidates = settings.recentFiles.filter((path) => {
-      const base = path.split(/[\\/]/).pop()?.replace(/\.(md|markdown|mdown|mkd)$/i, "") ?? "";
-      return base.toLowerCase() === target.toLowerCase() || path.toLowerCase().endsWith(`/${target.toLowerCase()}.md`);
-    });
-    const uniqueCandidates = [...new Set(candidates)];
-    if (uniqueCandidates.length > 1) {
-      setStatus(`Linked note is ambiguous: ${target}`);
-      return;
-    }
-    if (uniqueCandidates.length === 1) {
-      const outcome = await openPath(uniqueCandidates[0], heading);
-      if (outcome !== "missing") return;
-    }
-
-    if (documentState.path) {
-      const outcome = await openPath(`${target}.md`, heading);
-      if (outcome !== "missing") return;
-    }
-    setStatus(`Linked note not found: ${target}${heading ? `#${heading}` : ""}`);
-  }
-
-  function insertAtCursor(insertText: string) {
-    const el = sourceRef.current;
-    if (!el) {
-      updateActiveDocument((current) => ({
-        ...current,
-        markdown: current.markdown ? `${current.markdown}\n${insertText}` : insertText,
-        dirty: true
-      }));
-      return;
-    }
-    const start = el.selectionStart ?? documentState.markdown.length;
-    const end = el.selectionEnd ?? start;
-    const before = documentState.markdown.slice(0, start);
-    const after = documentState.markdown.slice(end);
-    const next = `${before}${insertText}${after}`;
-    updateActiveDocument((current) => ({ ...current, markdown: next, dirty: true }));
-    requestAnimationFrame(() => {
-      const pos = start + insertText.length;
-      el.focus();
-      el.setSelectionRange(pos, pos);
-    });
-  }
-
-  async function handleDroppedPaths(paths: string[]) {
-    if (!documentState.isOpen) return;
-    if (!documentState.path) {
-      setStatus("Save the file first, then drop attachments.");
-      return;
-    }
-    const baseDir = documentState.path.split(/[\\/]/).slice(0, -1).join("/");
-    for (const dropped of paths) {
-      // If markdown-like, open it rather than link
-      if (isMarkdownLikePath(dropped)) {
-        // if already open context is drag for link? prefer link when modifier? For now, insert link for drag from explorer
-        // Check if it's within same dir: insert link instead of opening when dropped inside editor area
-        // We distinguish by caller: this path handler is for content insertion, so treat markdown as link too
-      }
-      const fileName = dropped.split(/[\\/]/).pop() ?? dropped;
-      const sanitized = sanitizeAttachmentName(fileName);
-      const kind = classifyAttachment(sanitized);
-      const dest = `${baseDir}/assets/${sanitized}`;
-      const alreadyInside = dropped.replaceAll("\\", "/").startsWith(baseDir.replaceAll("\\", "/") + "/");
-      try {
-        let rel: string;
-        if (alreadyInside) {
-          rel = relativePosix(documentState.path, dropped);
-        } else {
-          const copied = await copyAttachment(dropped, documentState.path, dest);
-          rel = relativePosix(documentState.path, copied);
-        }
-        insertAtCursor(markdownForAttachment(kind, rel, sanitized));
-      } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : `Could not attach ${sanitized}`);
-      }
-    }
-  }
-
-  async function writeFileAttachment(file: File, fallbackName: string) {
-    if (!documentState.path) return;
-    const sanitized = sanitizeAttachmentName(file.name || fallbackName);
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      setStatus(`File too large (20 MB limit): ${sanitized}`);
-      return;
-    }
-    const buffer = new Uint8Array(await file.arrayBuffer());
-    if (buffer.length > MAX_ATTACHMENT_BYTES) {
-      setStatus(`File too large (20 MB limit): ${sanitized}`);
-      return;
-    }
-    const saved = await writeAttachmentBytes(documentState.path, sanitized, buffer);
-    const rel = relativePosix(documentState.path, saved);
-    insertAtCursor(markdownForAttachment(classifyAttachment(sanitized), rel, sanitized));
-  }
-
-  async function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
-    const files = Array.from(event.clipboardData.files);
-    if (files.length === 0) return;
-    // Only handle image files for paste; text handled normally
-    const imageFiles = files.filter((f) => f.type.startsWith("image/"));
-    if (imageFiles.length === 0) return;
-    if (!documentState.isOpen) return;
-    if (!documentState.path) {
-      setStatus("Save the file first, then paste images.");
-      event.preventDefault();
-      return;
-    }
-    event.preventDefault();
-    for (const file of imageFiles) {
-      const sanitized = sanitizeAttachmentName(file.name || `pasted-${Date.now()}.png`);
-      try {
-        await writeFileAttachment(file, sanitized);
-      } catch (cause) {
-        setStatus(cause instanceof Error ? cause.message : `Could not paste ${sanitized}`);
-      }
-    }
-  }
-
-  function handleDragOver(event: React.DragEvent<HTMLTextAreaElement>) {
-    if (event.dataTransfer.types.includes("Files")) {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-    }
-  }
-
-  async function handleDrop(event: React.DragEvent<HTMLTextAreaElement>) {
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
-    event.preventDefault();
-    const paths: string[] = [];
-    for (const f of files) {
-      // Tauri may expose path via custom property; fallback to name
-      const possiblePath = (f as unknown as { path?: string }).path;
-      if (possiblePath) paths.push(possiblePath);
-      else {
-        // For web File without path, handle like paste: write blob
-        if (!documentState.path) {
-          setStatus("Save the file first, then drop files.");
-          continue;
-        }
-        const sanitized = sanitizeAttachmentName(f.name || `dropped-${Date.now()}`);
-        try {
-          await writeFileAttachment(f, sanitized);
-        } catch (cause) {
-          setStatus(cause instanceof Error ? cause.message : `Could not drop ${sanitized}`);
-        }
-      }
-    }
-    if (paths.length > 0) {
-      await handleDroppedPaths(paths);
-    }
-  }
-
-  function onSourceScroll() {
-    if (!settings.syncScroll || settings.viewMode !== "split" || !sourceRef.current || !previewRef.current) {
-      return;
-    }
-    const source = sourceRef.current;
-    const preview = previewRef.current;
-    const sourceMax = source.scrollHeight - source.clientHeight;
-    const previewMax = preview.scrollHeight - preview.clientHeight;
-    if (sourceMax <= 0 || previewMax <= 0) {
-      return;
-    }
-    preview.scrollTop = (source.scrollTop / sourceMax) * previewMax;
-  }
-
-  async function handleSaveBeforeContinuing() {
-    setIsResolvingPendingAction(true);
-    const pending = pendingActionRef.current;
-    const saveTabId = pending?.saveTabId;
-    let saved = true;
-    if (pending?.saveAllTabs) {
-      const dirtyTabIds = tabsRef.current.filter((tab) => tab.dirty).map((tab) => tab.id);
-      for (const tabId of dirtyTabIds) {
-        if (!(await saveTab(tabId))) {
-          saved = false;
-          break;
-        }
-      }
-    } else {
-      saved = saveTabId ? await saveTab(saveTabId) : await handleSave();
-    }
-    if (saved) {
-      await runPendingAction();
-    } else {
-      clearPendingAction();
-    }
-  }
-
-  async function handleCheckForUpdates() {
-    setIsCheckingUpdates(true);
-    setUpdateStatus("Checking for updates...");
-
+    if (lines[line] === original) return;
+    const markdown = lines.join("\n");
+    // Ticking a box saves a clean file. With other edits pending, saving here
+    // would write work the user has not chosen to save yet. An earlier tick that
+    // is still being saved is not such an edit.
+    const onlyTicks = !tab.dirty || tickedRef.current.get(tab.id) === tab.markdown;
+    updateTab(tab.id, (current) => replaceText(current, markdown));
+    if (!tab.path || tab.lossy || !onlyTicks) return;
+    tickedRef.current.set(tab.id, markdown);
     try {
-      const result = await checkForUpdates();
-      if (result.status === "current") {
-        setUpdateStatus("Latest version already installed.");
-      } else {
-        setUpdateStatus(`Update ${result.version} installed. Restarting mdview...`);
-      }
+      await inSaveOrder(async () => {
+        const current = tabsRef.current.find((candidate) => candidate.id === tab.id);
+        if (current?.path && await confirmOverwrite(current)) await writeTab(current, current.path, markdown);
+      });
     } catch (cause) {
-      setUpdateStatus(cause instanceof Error ? cause.message : "Could not check for updates.");
+      notifyError(cause, "Could not save checkbox state.");
     } finally {
-      setIsCheckingUpdates(false);
+      if (tickedRef.current.get(tab.id) === markdown) tickedRef.current.delete(tab.id);
     }
   }
 
-  function closeTab(tabId: string) {
-    setTabs((currentTabs) => {
-      if (currentTabs.length === 1) {
-        const replacement = createInitialTab(tabId);
-        setActiveTabId(replacement.id);
-        return [replacement];
-      }
+  // ---- Changes made on disk by other programs --------------------------------
 
-      const closingIndex = currentTabs.findIndex((tab) => tab.id === tabId);
-      const nextTabs = currentTabs.filter((tab) => tab.id !== tabId);
-      if (activeTabId === tabId) {
-        const nextActive = nextTabs[Math.max(0, closingIndex - 1)] ?? nextTabs[0];
-        setActiveTabId(nextActive.id);
+  /** Returns false when the text changed while the file was being read; that text stays. */
+  async function reloadTab(tabId: string): Promise<boolean> {
+    const tab = tabsRef.current.find((candidate) => candidate.id === tabId);
+    if (!tab?.path) return false;
+    const response = await readMarkdownFile(tab.path);
+    const latest = tabsRef.current.find((candidate) => candidate.id === tabId);
+    if (!latest || latest.path !== tab.path || latest.markdown !== tab.markdown) return false;
+    forgetAuthorizedImages();
+    updateTab(tabId, (current) => ({
+      ...replaceDocument(current, tabFromFile(response, tabId)), path: current.path, name: current.name
+    }));
+    return true;
+  }
+
+  function handleReload() {
+    const tab = currentTab();
+    if (!tab.path) return;
+    const run = async () => {
+      try {
+        if (await reloadTab(tab.id)) notify("Reloaded from disk.");
+        else notify("Not reloaded, because the text changed in the meantime.", "error");
+      } catch (cause) {
+        notifyError(cause, "Could not reload file.");
       }
-      return nextTabs;
+    };
+    if (!tab.dirty) return void run();
+    setPendingAction({
+      description: `${tab.name} has unsaved changes. Reloading replaces them with the version on disk.`,
+      discardLabel: "Discard and Reload",
+      tabIds: [tab.id],
+      run
     });
   }
 
-  async function requestCloseTab(tab: MarkdownTab) {
-    if (tab.dirty) {
-      await queuePendingAction(`close ${tab.name}`, async () => closeTab(tab.id), tab.id);
-      return;
-    }
+  async function checkActiveFileOnDisk() {
+    const tab = currentTab();
+    if (!tab.path || tab.modifiedMs === null) return;
+    const onDisk = await fileModifiedMs(tab.path);
+    const latest = tabsRef.current.find((candidate) => candidate.id === tab.id);
+    if (onDisk == null || !latest || latest.path !== tab.path || latest.modifiedMs !== tab.modifiedMs || onDisk === tab.modifiedMs) return;
+    if (!latest.dirty) return void await reloadTab(tab.id);
+    if (warnedDiskChangeRef.current.get(tab.id) === onDisk) return;
+    warnedDiskChangeRef.current.set(tab.id, onDisk);
+    updateTab(tab.id, (current) => ({
+      ...current,
+      warning: `Another program changed ${current.name}. Your unsaved edits are kept here; saving will ask before replacing that version.`
+    }));
+  }
 
-    closeTab(tab.id);
+  // ---- Closing, moving, and pending confirmations ----------------------------
+
+  function closeTabs(tabIds: string[]) {
+    const closing = new Set(tabIds);
+    const before = tabsRef.current;
+    const activeIndex = before.findIndex((tab) => tab.id === activeTabIdRef.current);
+    updateTabs((current) => {
+      const remaining = current.filter((tab) => !closing.has(tab.id));
+      return remaining.length > 0 ? remaining : [createEmptyTab(nextTabId())];
+    });
+    tabIds.forEach((id) => {
+      scrollMemoryRef.current.delete(id);
+      warnedDiskChangeRef.current.delete(id);
+    });
+    if (!closing.has(activeTabIdRef.current)) return;
+    const neighbour = before.slice(activeIndex + 1).find((tab) => !closing.has(tab.id))
+      ?? before.slice(0, activeIndex).reverse().find((tab) => !closing.has(tab.id));
+    selectTab(neighbour?.id ?? tabsRef.current[0].id);
+  }
+
+  function requestCloseTabs(closing: MarkdownTab[]) {
+    const dirty = closing.filter((tab) => tab.dirty);
+    const close = () => closeTabs(closing.map((tab) => tab.id));
+    if (dirty.length === 0) return close();
+    setPendingAction({
+      description: dirty.length === 1
+        ? `${dirty[0].name} has unsaved changes. Save them before you close it?`
+        : `${dirty.length} files have unsaved changes. Save them before you close them?`,
+      discardLabel: "Don't Save",
+      tabIds: dirty.map((tab) => tab.id),
+      run: close
+    });
   }
 
   async function detachTabToWindow(tab: MarkdownTab) {
     if (!tab.path || tab.dirty) {
-      setStatus("Save this tab before dragging it into a new window.");
+      notify("Save this tab before moving it to a new window.", "error");
       return;
     }
-
     try {
       await openMarkdownWindow(tab.path);
-      closeTab(tab.id);
+      if (tabsRef.current.find((candidate) => candidate.id === tab.id)?.dirty) {
+        notify("Opened in a new window. This tab stays too, because it has newer edits.");
+      } else closeTabs([tab.id]);
     } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : "Could not open a new window.");
+      notifyError(cause, "Could not open a new window.");
     }
   }
 
-  return (
-    <main className="app-shell">
-      <WindowTitleBar fileName={documentState.name} dirty={documentState.dirty} />
+  function moveTab(tabId: string, toIndex: number) {
+    updateTabs((current) => {
+      const moving = current.find((tab) => tab.id === tabId);
+      if (!moving) return current;
+      const rest = current.filter((tab) => tab.id !== tabId);
+      return [...rest.slice(0, toIndex), moving, ...rest.slice(toIndex)];
+    });
+  }
 
-      <Toolbar
-        mode={settings.viewMode}
-        theme={settings.theme}
-        query={searchQuery}
-        searchMatchCount={searchMatchCount}
-        syncScroll={settings.syncScroll}
-        appVersion={appVersion ?? "Version unavailable"}
-        onNewFile={handleNewFile}
-        onOpen={handleOpen}
-        onSave={handleSave}
-        onSaveAs={handleSaveAs}
-        onPrint={handlePrint}
-        onOpenSettings={() => setSettingsOpen(true)}
-        searchInputRef={searchInputRef}
-        onModeChange={(viewMode: ViewMode) => updateSettings({ viewMode })}
-        onThemeChange={(theme: ThemePreference) => updateSettings({ theme })}
-        onQueryChange={setSearchQuery}
-        onSyncScrollChange={(syncScroll) => updateSettings({ syncScroll })}
+  function stepTab(direction: 1 | -1) {
+    const current = tabsRef.current;
+    const index = current.findIndex((tab) => tab.id === activeTabIdRef.current);
+    selectTab(current[(index + direction + current.length) % current.length].id);
+  }
+
+  async function finishPendingAction(save: boolean) {
+    const pending = pendingAction;
+    if (!pending) return;
+    if (save) {
+      setIsResolvingPendingAction(true);
+      try {
+        for (const tabId of pending.tabIds) {
+          const saved = await saveTab(tabId);
+          // Cancel may have been pressed while the file was being written.
+          if (pendingActionRef.current !== pending) return;
+          if (!saved) return setPendingAction(null);
+        }
+      } finally {
+        setIsResolvingPendingAction(false);
+      }
+    }
+    setPendingAction(null);
+    await pending.run();
+  }
+
+  async function destroyWindow() {
+    await flushSettings();
+    try {
+      await getCurrentWindow().destroy();
+    } catch (cause) {
+      notifyError(cause, "Could not close the window.");
+    }
+  }
+
+  // ---- Links ---------------------------------------------------------------
+
+  async function handleOpenWikilink(target: string, heading?: string) {
+    if (!target) return;
+    const { path } = currentTab();
+    // Wikilinks resolve beside the current note before using the recent-file list.
+    if (path) {
+      const baseDir = path.split(/[\\/]/).slice(0, -1).join("/");
+      for (const guess of [`${baseDir}/${target}.md`, `${baseDir}/${target}`]) {
+        const outcome = isMarkdownLikePath(guess) ? await openPath(guess, heading) : "missing";
+        if (outcome !== "missing") return;
+      }
+    }
+
+    const candidates = [...new Set(settings.recentFiles.filter((file) => {
+      const base = file.split(/[\\/]/).pop()?.replace(/\.(md|markdown|mdown|mkd)$/i, "") ?? "";
+      return base.toLowerCase() === target.toLowerCase() || file.toLowerCase().endsWith(`/${target.toLowerCase()}.md`);
+    }))];
+    if (candidates.length > 1) {
+      notify(`Linked note is ambiguous: ${target}`, "error");
+      return;
+    }
+    if (candidates.length === 1 && await openPath(candidates[0], heading) !== "missing") return;
+    notify(`Linked note not found: ${target}${heading ? `#${heading}` : ""}`, "error");
+  }
+
+  async function handleOpenLocalLink(relativePath: string, heading?: string) {
+    const { path } = currentTab();
+    if (!path) {
+      notify("Save the current document before opening a relative link.", "error");
+      return;
+    }
+    try {
+      const resolvedPath = await resolveMarkdownLinkTarget(path, relativePath);
+      if (await openPath(resolvedPath, heading) === "missing") notify(`Linked document not found: ${relativePath}`, "error");
+    } catch (cause) {
+      if (isMissingPathError(cause)) notify(`Linked document not found: ${relativePath}`, "error");
+      else notifyError(cause, "Could not resolve the linked document.");
+    }
+  }
+
+  async function openWebPage(url: string) {
+    try {
+      await openUrl(url);
+    } catch (cause) {
+      notifyError(cause, "Could not open your browser.");
+    }
+  }
+
+  // ---- Attachments ---------------------------------------------------------
+
+  /** The tab may no longer be the one on screen by the time a large file is stored. */
+  function insertIntoTab(tabId: string, text: string) {
+    if (tabId === activeTabIdRef.current && editorRef.current) editorRef.current.insert(text);
+    else updateTab(tabId, (tab) => replaceText(tab, tab.markdown ? `${tab.markdown}\n${text}` : text));
+  }
+
+  async function attachPaths(paths: string[]) {
+    const tab = currentTab();
+    if (!tab.path) {
+      notify("Save the file first, then drop attachments.", "error");
+      return;
+    }
+    const baseDir = tab.path.split(/[\\/]/).slice(0, -1).join("/");
+    for (const dropped of paths) {
+      const name = sanitizeAttachmentName(dropped.split(/[\\/]/).pop() ?? dropped);
+      try {
+        const inside = dropped.replaceAll("\\", "/").startsWith(`${baseDir}/`);
+        const attached = inside ? dropped : await copyAttachment(dropped, tab.path, `${baseDir}/assets/${name}`);
+        insertIntoTab(tab.id, markdownForAttachment(classifyAttachment(name), relativePosix(tab.path, attached), name));
+      } catch (cause) {
+        notifyError(cause, `Could not attach ${name}`);
+      }
+    }
+  }
+
+  async function handleDroppedPaths(paths: string[]) {
+    const documents = paths.filter(isMarkdownLikePath);
+    const attachments = paths.filter((path) => !isMarkdownLikePath(path));
+    if (attachments.length > 0) {
+      if (currentTab().isOpen) await attachPaths(attachments);
+      else if (documents.length === 0) notify("Only Markdown or text-like files can be opened.", "error");
+    }
+    await openAll(documents);
+  }
+
+  async function writeFileAttachment({ id, path }: MarkdownTab, file: File, fallbackName: string) {
+    if (!path) return;
+    const name = sanitizeAttachmentName(file.name || fallbackName);
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      notify(`File too large (20 MB limit): ${name}`, "error");
+      return;
+    }
+    const saved = await writeAttachmentBytes(path, name, new Uint8Array(await file.arrayBuffer()));
+    insertIntoTab(id, markdownForAttachment(classifyAttachment(name), relativePosix(path, saved), name));
+  }
+
+  async function attachFiles(files: File[], action: "paste" | "drop") {
+    const tab = currentTab();
+    if (!tab.path) {
+      notify(action === "paste" ? "Save the file first, then paste images." : "Save the file first, then drop files.", "error");
+      return;
+    }
+    for (const file of files) {
+      const fallbackName = action === "paste" ? `pasted-${Date.now()}.png` : `dropped-${Date.now()}`;
+      try {
+        await writeFileAttachment(tab, file, fallbackName);
+      } catch (cause) {
+        notifyError(cause, `Could not attach ${file.name || fallbackName}`);
+      }
+    }
+  }
+
+  // ---- View ----------------------------------------------------------------
+
+  function changeMode(viewMode: ViewMode) {
+    if (viewMode === mode) return;
+    pendingLineRef.current = topLine(sourceScrollRef.current, previewRef.current);
+    setActiveMatch(0);
+    updateSettings({ viewMode });
+  }
+
+  function changeZoom(direction: 1 | -1 | 0) {
+    setSettings((current) => ({ ...current, documentZoom: direction === 0 ? 100 : stepZoom(current.documentZoom, direction) }));
+  }
+
+  function stepMatch(direction: 1 | -1) {
+    if (matchCount === 0) return;
+    const next = (currentMatch + direction + matchCount) % matchCount;
+    setActiveMatch(next);
+    if (mode === "source") editorRef.current?.selectRange(sourceMatches[next].start, sourceMatches[next].end);
+  }
+
+  function changeQuery(query: string) {
+    setSearchQuery(query);
+    setActiveMatch(0);
+    if (mode !== "source") return;
+    const first = findInText(activeTab.markdown, query)[0];
+    if (first) editorRef.current?.selectRange(first.start, first.end);
+  }
+
+  function focusSearch() {
+    const selection = window.getSelection()?.toString().trim() ?? "";
+    if (selection && !selection.includes("\n") && selection.length <= 80) changeQuery(selection);
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }
+
+  function rememberScroll(pane: "source" | "preview", top: number) {
+    if (restoredTabRef.current !== activeTabIdRef.current) return;
+    const previous = scrollMemoryRef.current.get(activeTabIdRef.current) ?? { source: 0, preview: 0 };
+    scrollMemoryRef.current.set(activeTabIdRef.current, { ...previous, [pane]: top });
+  }
+
+  // Tabs share one scroll container, so put each document back where it was left.
+  useLayoutEffect(() => {
+    if (!hasDocument || (showPreview && renderState.status === "loading")) return;
+    if (restoredTabRef.current !== activeTab.id) {
+      const saved = scrollMemoryRef.current.get(activeTab.id);
+      if (sourceScrollRef.current) sourceScrollRef.current.scrollTop = saved?.source ?? 0;
+      if (previewRef.current) previewRef.current.scrollTop = saved?.preview ?? 0;
+      restoredTabRef.current = activeTab.id;
+      pendingLineRef.current = null;
+      return;
+    }
+    if (pendingLineRef.current !== null) {
+      scrollToLine(pendingLineRef.current, sourceScrollRef.current, previewRef.current);
+      pendingLineRef.current = null;
+    }
+  }, [activeTab.id, hasDocument, mode, renderState.status, showPreview]);
+
+  useEffect(() => {
+    if (mode === "source" && hasDocument) editorRef.current?.focus();
+  }, [activeTab.id, hasDocument, mode]);
+
+  useEffect(() => {
+    setPendingHeadingNavigation((current) => current && current.tabId !== activeTab.id ? null : current);
+  }, [activeTab.id]);
+
+  const headingNavigation = pendingHeadingNavigation?.tabId === activeTab.id ? pendingHeadingNavigation : null;
+  const completeHeadingNavigation = useCallback(() => {
+    setPendingHeadingNavigation((current) => current === headingNavigation ? null : current);
+  }, [headingNavigation]);
+
+  // Paper gets its own light copy of the page, whatever the view and theme are.
+  useEffect(() => {
+    if (!printRequest || printedRef.current === printRequest || renderState.status === "loading") return;
+    let cancelled = false;
+    const deadline = Date.now() + PRINT_READY_MS;
+    const printWhenReady = () => {
+      if (cancelled) return;
+      const page = printRef.current;
+      // Printing blocks this thread, so anything unfinished now stays missing on paper.
+      const waiting = document.fonts?.status === "loading"
+        || page?.querySelector("pre > code.language-mermaid")
+        || Array.from(page?.querySelectorAll(".mermaid-host") ?? []).some((host) => !host.querySelector(".diagram-viewer-content svg, [role=alert]"))
+        || Array.from(page?.querySelectorAll("img") ?? []).some((image) => !image.complete || image.dataset.mdviewResource === "resolving");
+      if (waiting && Date.now() < deadline) setTimeout(printWhenReady, 60);
+      else {
+        if (page) keepHeadingsWithFigures(page);
+        setTimeout(() => {
+          if (cancelled) return;
+          printedRef.current = printRequest;
+          window.print();
+          // macOS prints through a native sheet that never reports back. It blocks
+          // the window, so the next click means it is gone.
+          if (platform === "mac") window.addEventListener("pointerdown", () => setPrintRequest(0), { once: true });
+        }, PRINT_SETTLE_MS);
+      }
+    };
+    printWhenReady();
+    return () => { cancelled = true; };
+  }, [platform, printRequest, renderState.status]);
+  useEffect(() => {
+    // WebKitGTK reads the live page while its dialog is open, so the copy has
+    // to stay until printing is over.
+    const onAfterPrint = () => {
+      printedRef.current = 0;
+      setPrintRequest(0);
+    };
+    window.addEventListener("afterprint", onAfterPrint);
+    return () => window.removeEventListener("afterprint", onAfterPrint);
+  }, []);
+
+  // ---- Native and window events ----------------------------------------------
+
+  const latest = {
+    openAll,
+    handleDroppedPaths,
+    checkActiveFileOnDisk,
+    destroyWindow,
+    flushSettings,
+    changeZoom
+  };
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
+
+  useEffect(() => {
+    const target = getCurrentWindow().label;
+    const subscriptions = [
+      listen<{ paths: string[] }>("tauri://drag-drop", (event) => {
+        setDropActive(false);
+        void latestRef.current.handleDroppedPaths(event.payload.paths);
+      }, { target }),
+      listen("tauri://drag-enter", () => setDropActive(true), { target }),
+      listen("tauri://drag-leave", () => setDropActive(false), { target })
+    ];
+    const openRequests = listen<string[]>("cli-open-files", (event) => void latestRef.current.openAll(event.payload), { target });
+
+    void openRequests.then(async () => {
+      const queryFile = new URLSearchParams(window.location.search).get("file");
+      // Also tells the backend that this window can receive files from now on.
+      const waiting = await startupOpenFiles();
+      await latestRef.current.openAll(queryFile ? [queryFile, ...waiting] : waiting);
+    }).catch(() => undefined);
+
+    return () => {
+      [...subscriptions, openRequests].forEach((subscription) => void subscription.then((unlisten) => unlisten()).catch(() => undefined));
+    };
+  }, []);
+
+  useEffect(() => {
+    const unlistenPromise = getCurrentWindow().onCloseRequested(async (event) => {
+      const dirty = tabsRef.current.filter((tab) => tab.dirty);
+      if (dirty.length === 0) {
+        await latestRef.current.flushSettings();
+        return;
+      }
+      event.preventDefault();
+      setPendingAction({
+        description: dirty.length === 1
+          ? `${dirty[0].name} has unsaved changes. Save them before you close this window?`
+          : `${dirty.length} files have unsaved changes. Save them before you close this window?`,
+        discardLabel: "Don't Save",
+        tabIds: dirty.map((tab) => tab.id),
+        run: () => latestRef.current.destroyWindow()
+      });
+    });
+    return () => void unlistenPromise.then((unlisten) => unlisten());
+  }, []);
+
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!tabsRef.current.some((tab) => tab.dirty)) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || event.deltaY === 0) return;
+      event.preventDefault();
+      latestRef.current.changeZoom(event.deltaY < 0 ? 1 : -1);
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      // The WebView's own menu offers Reload and Back, which would drop every tab.
+      if (!(event.target instanceof HTMLElement) || !event.target.closest("textarea, input")) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("contextmenu", onContextMenu);
+    };
+  }, []);
+
+  useEffect(() => {
+    let checking = false;
+    const check = () => {
+      if (checking) return;
+      checking = true;
+      void latestRef.current.checkActiveFileOnDisk().catch(() => undefined).finally(() => { checking = false; });
+    };
+    const timer = setInterval(check, DISK_CHECK_MS);
+    window.addEventListener("focus", check);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, []);
+  // A file may have changed while its tab was in the background.
+  useEffect(() => void latestRef.current.checkActiveFileOnDisk().catch(() => undefined), [activeTabId]);
+
+  // ---- Updates -------------------------------------------------------------
+
+  async function handleCheckForUpdates() {
+    setUpdateState({ status: "checking" });
+    try {
+      const result = await checkForUpdates();
+      if (result.status === "current") {
+        setUpdateState({ status: "message", text: "Latest version already installed." });
+        return;
+      }
+      updateRef.current = result;
+      setUpdateState({ status: "available", version: result.version, installing: false });
+    } catch (cause) {
+      setUpdateState({ status: "message", text: errorMessage(cause, "Could not check for updates.") });
+    }
+  }
+
+  async function reasonNotToRestart(): Promise<string | null> {
+    if (tabsRef.current.some((tab) => tab.dirty)) return "Save or close your unsaved files first. Installing restarts mdview.";
+    // Restarting ends every window, and this one cannot see their unsaved files.
+    if (await hasOtherWindows().catch(() => false)) return "Close the other mdview windows first. Installing restarts mdview.";
+    return null;
+  }
+
+  async function handleInstallUpdate() {
+    const update = updateRef.current;
+    if (updateState.status !== "available" || !update) return;
+    const available = { status: "available" as const, version: update.version, installing: false };
+    setUpdateState({ ...available, installing: true });
+    try {
+      // Every step can take a while and typing goes on, so ask again each time.
+      for (const step of [update.download, update.install, update.restart]) {
+        const note = await reasonNotToRestart();
+        if (note) return setUpdateState({ ...available, note });
+        await flushSettings();
+        await step();
+      }
+    } catch (cause) {
+      setUpdateState({ status: "message", text: errorMessage(cause, "Could not install the update.") });
+    }
+  }
+
+  // ---- Commands ------------------------------------------------------------
+
+  const separator: MenuItem = { type: "separator" };
+  const command = (label: string, onSelect: () => void, options: Partial<Extract<MenuItem, { type: "item" }>> = {}): MenuItem => (
+    { type: "item", label, onSelect, ...options }
+  );
+  const themeItems: MenuItem[] = themes.flatMap((option, index) => {
+    const item = command(option.label, () => updateSettings({ theme: option.value }), {
+      checked: settings.theme === option.value, radio: true, swatch: option.value
+    });
+    return index > 0 && themes[index - 1].tone !== option.tone ? [separator, item] : [item];
+  });
+  const openPreferences = (section: PreferencesSection = "appearance") => setPreferences(section);
+  const edit = (name: "undo" | "redo" | "cut" | "copy" | "selectAll") => () => {
+    if (name === "selectAll" && !(document.activeElement instanceof HTMLTextAreaElement)) {
+      const article = previewRef.current?.querySelector("article");
+      if (article) window.getSelection()?.selectAllChildren(article);
+      return;
+    }
+    document.execCommand(name);
+  };
+
+  const menus: MenuDefinition[] = [
+    {
+      label: "File",
+      items: [
+        command("New File", handleNewFile, { shortcut: "Mod+N" }),
+        command("Open...", () => void handleOpen(), { shortcut: "Mod+O" }),
+        {
+          type: "submenu",
+          label: "Open Recent",
+          disabled: settings.recentFiles.length === 0,
+          items: [
+            ...settings.recentFiles.map((path) => command(getMarkdownFileName(path), () => void openAndReport(path), { hint: path })),
+            separator,
+            command("Clear Recent Files", () => updateSettings({ recentFiles: [] }))
+          ]
+        },
+        separator,
+        command("Save", () => void saveTab(activeTab.id), { shortcut: "Mod+S", disabled: !hasDocument }),
+        command("Save As...", () => void saveTab(activeTab.id, true), { shortcut: "Mod+Shift+S", disabled: !hasDocument }),
+        command("Reload from Disk", handleReload, { shortcut: "F5", disabled: !activeTab.path }),
+        separator,
+        command("Move Tab to New Window", () => void detachTabToWindow(activeTab), { disabled: !activeTab.path }),
+        command("Print or Export PDF...", requestPrint, { shortcut: "Mod+P", disabled: !hasDocument }),
+        separator,
+        command("Close Tab", () => requestCloseTabs([activeTab]), { shortcut: "Mod+W", disabled: !hasDocument && tabs.length === 1 }),
+        command("Close Window", () => void requestWindowClose(), { shortcut: "Mod+Q" })
+      ]
+    },
+    {
+      label: "Edit",
+      items: [
+        command("Undo", edit("undo"), { shortcut: "Mod+Z", disabled: !showSource }),
+        command("Redo", edit("redo"), { shortcut: "Mod+Shift+Z", disabled: !showSource }),
+        separator,
+        command("Cut", edit("cut"), { shortcut: "Mod+X", disabled: !showSource }),
+        command("Copy", edit("copy"), { shortcut: "Mod+C", disabled: !hasDocument }),
+        command("Select All", edit("selectAll"), { shortcut: "Mod+A", disabled: !hasDocument }),
+        command("Copy Entire Document", () => void copyDocument(), { disabled: !hasDocument }),
+        separator,
+        command("Find...", focusSearch, { shortcut: "Mod+F", disabled: !hasDocument }),
+        command("Find Next", () => stepMatch(1), { shortcut: "F3", disabled: matchCount === 0 }),
+        command("Find Previous", () => stepMatch(-1), { shortcut: "Shift+F3", disabled: matchCount === 0 }),
+        separator,
+        command("Preferences...", () => openPreferences(), { shortcut: "Mod+," })
+      ]
+    },
+    {
+      label: "View",
+      items: [
+        command("Reader", () => changeMode("reader"), { shortcut: "Mod+1", checked: mode === "reader", radio: true, disabled: !hasDocument }),
+        command("Split", () => changeMode("split"), { shortcut: "Mod+2", checked: mode === "split", radio: true, disabled: !hasDocument }),
+        command("Source", () => changeMode("source"), { shortcut: "Mod+3", checked: mode === "source", radio: true, disabled: !hasDocument }),
+        separator,
+        command("Outline", () => updateSettings({ outlineOpen: !settings.outlineOpen }), { shortcut: "Mod+Shift+O", checked: settings.outlineOpen }),
+        command("Wrap Source Lines", () => updateSettings({ wordWrap: !settings.wordWrap }), { shortcut: "Alt+Z", checked: settings.wordWrap }),
+        command("Wrap Code Blocks", () => updateSettings({ codeWrap: !settings.codeWrap }), { checked: settings.codeWrap }),
+        command("Sync Scrolling", () => updateSettings({ syncScroll: !settings.syncScroll }), { checked: settings.syncScroll }),
+        separator,
+        command("Zoom In", () => changeZoom(1), { shortcut: "Mod+Plus" }),
+        command("Zoom Out", () => changeZoom(-1), { shortcut: "Mod+Minus" }),
+        command("Actual Size", () => changeZoom(0), { shortcut: "Mod+0" }),
+        separator,
+        {
+          type: "submenu",
+          label: "Page Width",
+          items: pageWidthLabels.map(({ value, label }) => command(label, () => updateSettings({ pageWidth: value }), {
+            checked: settings.pageWidth === value, radio: true
+          }))
+        },
+        { type: "submenu", label: "Theme", items: themeItems },
+        separator,
+        command("Full Screen", () => void toggleFullscreenWindow().catch(() => undefined), { shortcut: "F11", checked: frame.fullscreen })
+      ]
+    },
+    {
+      label: "Help",
+      items: [
+        command("Keyboard Shortcuts", () => setShortcutsOpen(true)),
+        command("Check for Updates...", () => {
+          openPreferences("about");
+          void handleCheckForUpdates();
+        }),
+        separator,
+        command("Release Notes", () => void openWebPage(RELEASES_URL)),
+        command("Report an Issue", () => void openWebPage(ISSUES_URL)),
+        separator,
+        command("About mdview", () => openPreferences("about"))
+      ]
+    }
+  ];
+
+  async function copyDocument() {
+    notify(await copyText(currentTab().markdown) ? "Document copied as Markdown." : "Could not copy the document.");
+  }
+
+  function openTabMenu(tab: MarkdownTab, x: number, y: number) {
+    const index = tabs.findIndex((candidate) => candidate.id === tab.id);
+    const others = tabs.filter((candidate) => candidate.id !== tab.id);
+    const right = tabs.slice(index + 1);
+    setContextMenu({
+      x, y, label: `${tab.name} tab`, items: [
+        command("Close", () => requestCloseTabs([tab]), { shortcut: "Mod+W" }),
+        command("Close Others", () => requestCloseTabs(others), { disabled: others.length === 0 }),
+        command("Close to the Right", () => requestCloseTabs(right), { disabled: right.length === 0 }),
+        separator,
+        command("Move to New Window", () => void detachTabToWindow(tab), { disabled: !tab.path }),
+        command("Copy File Path", () => void copyText(tab.path ?? ""), { disabled: !tab.path })
+      ]
+    });
+  }
+
+  function openPreviewMenu({ x, y, href, selection }: PreviewMenuRequest) {
+    setContextMenu({
+      x, y, label: "Document", items: [
+        command("Copy", () => void copyText(selection), { shortcut: "Mod+C", disabled: !selection }),
+        ...(href ? [command("Copy Link Address", () => void copyText(href))] : []),
+        command("Select All", edit("selectAll"), { shortcut: "Mod+A" }),
+        separator,
+        command("Find...", focusSearch, { shortcut: "Mod+F" }),
+        command("Edit in Split View", () => changeMode("split"), { shortcut: "Mod+2", disabled: mode === "split" }),
+        separator,
+        command("Print or Export PDF...", requestPrint, { shortcut: "Mod+P" })
+      ]
+    });
+  }
+
+  const dialogOpen = preferences !== null || shortcutsOpen || pendingAction !== null || overwrite !== null;
+  const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  onKeyDownRef.current = (event) => {
+    // The WebView's own reload would drop every tab, with or without a dialog open.
+    if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) event.preventDefault();
+    else if (event.defaultPrevented) return;
+    if (dialogOpen) return;
+    const run = (action: () => void) => {
+      event.preventDefault();
+      action();
+    };
+    const key = event.key.toLowerCase();
+    const mod = platform === "mac" ? event.metaKey : event.ctrlKey;
+
+    if (event.ctrlKey && event.code === "Tab") return run(() => stepTab(event.shiftKey ? -1 : 1));
+    if (event.altKey && !mod && event.code === "KeyZ") return run(() => updateSettings({ wordWrap: !settings.wordWrap }));
+    if (key === "f3") return run(() => stepMatch(event.shiftKey ? -1 : 1));
+    if (key === "f5") return run(handleReload);
+    if (key === "f11") return run(() => void toggleFullscreenWindow().catch(() => undefined));
+    if (!mod || event.altKey) return;
+
+    // WebKitGTK leaves undo to the application; the other WebViews bind it themselves.
+    if (platform === "linux" && document.activeElement instanceof HTMLTextAreaElement && (key === "z" || (key === "y" && !event.shiftKey))) {
+      return run(edit(key === "y" || event.shiftKey ? "redo" : "undo"));
+    }
+    if (event.shiftKey) {
+      if (key === "s") run(() => void saveTab(activeTab.id, true));
+      else if (key === "o") run(() => updateSettings({ outlineOpen: !settings.outlineOpen }));
+      else if (key === "+" || event.code === "Equal") run(() => changeZoom(1));
+      else if (key === "r") run(handleReload);
+      return;
+    }
+    switch (key) {
+      case "n": case "t": return run(handleNewFile);
+      case "o": return run(() => void handleOpen());
+      case "s": return run(() => void saveTab(activeTab.id));
+      case "p": return run(() => { if (hasDocument) requestPrint(); });
+      case "w": return run(() => {
+        if (hasDocument || tabs.length > 1) requestCloseTabs([activeTab]);
+        else void requestWindowClose();
+      });
+      case "q": return run(() => void requestWindowClose());
+      case "r": return run(handleReload);
+      case "f": return run(() => { if (hasDocument) focusSearch(); });
+      case "g": return run(() => stepMatch(1));
+      case "1": return run(() => changeMode("reader"));
+      case "2": return run(() => changeMode("split"));
+      case "3": return run(() => changeMode("source"));
+      case "=": case "+": return run(() => changeZoom(1));
+      case "-": return run(() => changeZoom(-1));
+      case "0": return run(() => changeZoom(0));
+      case ",": return run(() => openPreferences());
+      default:
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => onKeyDownRef.current(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // ---- Interface -----------------------------------------------------------
+
+  const previewProps = {
+    renderState,
+    filePath: activeTab.path,
+    theme,
+    searchQuery,
+    allowRemoteImages: settings.allowRemoteImages
+  };
+
+  return (
+    <main className={`app-shell${dropActive ? " is-drop-target" : ""}`}>
+      <WindowTitleBar
+        dirty={activeTab.dirty}
+        fileName={hasDocument ? activeTab.name : "mdview"}
+        folder={activeTab.path ? folderLabel(activeTab.path) : null}
+        maximized={frame.maximized || frame.fullscreen}
+        menus={menus}
+        resizeHandles={platform === "mac"}
       />
 
-      <div className="tab-strip" role="tablist" aria-label="Open Markdown files">
-        {tabs.map((tab) => (
-          <div className={tab.id === activeTabId ? "document-tab active" : "document-tab"} key={tab.id}>
-            <button
-              type="button"
-              role="tab"
-              draggable
-              aria-selected={tab.id === activeTabId}
-              aria-label={`${tab.name}${tab.dirty ? " unsaved" : ""}`}
-              title={tab.path ?? tab.name}
-              onDragStart={(event) => {
-                tabDragStartYRef.current = event.clientY;
-              }}
-              onDragEnd={(event) => {
-                const startY = tabDragStartYRef.current;
-                tabDragStartYRef.current = null;
-                if (startY === null || Math.abs(event.clientY - startY) < 48) {
-                  return;
-                }
-                void detachTabToWindow(tab);
-              }}
-              onClick={() => {
-                setActiveTabId(tab.id);
-                setSearchQuery("");
-              }}
-            >
-              <FileText size={14} />
-              <span>{tab.name}</span>
-              {tab.dirty ? <span aria-hidden="true" className="dirty-dot" /> : null}
-            </button>
-            <button
-              type="button"
-              className="tab-close"
-              title={`Close ${tab.name}`}
-              aria-label={`Close ${tab.name}`}
-              onClick={() => void requestCloseTab(tab)}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        ))}
-      </div>
+      <Toolbar
+        activeMatch={currentMatch}
+        hasDocument={hasDocument}
+        matchCount={matchCount}
+        mode={mode}
+        onModeChange={changeMode}
+        onNewFile={handleNewFile}
+        onOpen={() => void handleOpen()}
+        onOpenSettings={() => openPreferences()}
+        onPrint={requestPrint}
+        onQueryChange={changeQuery}
+        onSave={() => void saveTab(activeTab.id)}
+        onSaveAs={() => void saveTab(activeTab.id, true)}
+        onStepMatch={stepMatch}
+        onToggleOutline={() => updateSettings({ outlineOpen: !settings.outlineOpen })}
+        outlineOpen={settings.outlineOpen}
+        query={searchQuery}
+        searchInputRef={searchInputRef}
+        theme={settings.theme}
+        themeItems={themeItems}
+      />
+
+      <TabStrip
+        activeTabId={activeTab.id}
+        onClose={(tab) => requestCloseTabs([tab])}
+        onDetach={(tab) => void detachTabToWindow(tab)}
+        onMenu={openTabMenu}
+        onMove={moveTab}
+        onNew={handleNewFile}
+        onSelect={selectTab}
+        tabs={tabs}
+      />
 
       <div className="status-stack">
-        {status ? <div className="status-bar">{status}</div> : null}
-        {documentState.warning ? <div className="status-bar warning">{documentState.warning}</div> : null}
+        {activeTab.warning ? <div className="document-warning" role="alert">{activeTab.warning}</div> : null}
       </div>
 
-      <section className={`workspace mode-${settings.viewMode}`} data-empty={emptyState}>
-        {emptyState ? (
-          <div className="preview-scroll empty-scroll">
-            <div className="empty-state app-entrance">
-              {/* Visually hidden elements for accessibility and tests */}
-              <div className="sr-only">
-                <h1>Open Markdown File</h1>
-                <p>Drag and drop a Markdown file here.</p>
-              </div>
-
-              <div className="landing-hero">
-                <div className="logo-glow">
-                  <FileText size={40} className="hero-logo-icon" />
-                  <Sparkles size={20} className="hero-logo-badge" />
-                </div>
-                <p className="eyebrow">Local Markdown companion • {appVersionLabel}</p>
-                <div className="gradient-heading" style={{ fontSize: "clamp(2.4rem, 6vw, 3.8rem)", fontWeight: 850, letterSpacing: "-0.03em", margin: "12px 0 8px" }}>MDView</div>
-                <p className="landing-subtitle">
-                  A high-fidelity reader and editor for your local Markdown documents.
-                </p>
-              </div>
-
-
-              <div className="landing-actions">
-                <button className="action-card primary-card" onClick={handleOpen}>
-                  <div className="action-card-icon">
-                    <FolderOpen size={22} />
-                  </div>
-                  <div className="action-card-text">
-                    <h3>Open Markdown</h3>
-                    <p>Load an existing document from disk</p>
-                  </div>
-                </button>
-
-                <button className="action-card secondary-card" onClick={handleNewFile}>
-                  <div className="action-card-icon">
-                    <Plus size={22} />
-                  </div>
-                  <div className="action-card-text">
-                    <h3>Create Draft</h3>
-                    <p>Start a new document scratchpad</p>
-                  </div>
-                </button>
-              </div>
-
-              <RecentFiles
-                files={settings.recentFiles}
-                onOpen={(path) => {
-                  void guardDocumentTransition(`open ${getMarkdownFileName(path)}`, async () => {
-                    await openPath(path);
-                  });
-                }}
-                onClear={() => updateSettings({ recentFiles: [] })}
-              />
-
-              <div className="landing-features">
-                <div className="feature-pill">
-                  <Layers size={14} />
-                  <span>Split Editor</span>
-                </div>
-                <div className="feature-pill">
-                  <Cpu size={14} />
-                  <span>Mermaid Diagrams</span>
-                </div>
-                <div className="feature-pill">
-                  <Printer size={14} />
-                  <span>Clean Printing</span>
-                </div>
-              </div>
-            </div>
-          </div>
+      <section
+        className={`workspace mode-${mode}`}
+        data-code-wrap={settings.codeWrap ? "on" : "off"}
+        data-empty={!hasDocument}
+        data-page-width={settings.pageWidth}
+        style={{ "--doc-zoom": settings.documentZoom / 100 } as React.CSSProperties}
+      >
+        {!hasDocument ? (
+          <HomeScreen
+            onClearRecent={() => updateSettings({ recentFiles: [] })}
+            onNew={handleNewFile}
+            onOpen={() => void handleOpen()}
+            onOpenRecent={(path) => void openAndReport(path)}
+            onRemoveRecent={(path, x, y) => setContextMenu({
+              x, y, label: getMarkdownFileName(path), items: [
+                command("Open", () => void openAndReport(path)),
+                command("Copy File Path", () => void copyText(path)),
+                separator,
+                command("Remove from Recent Files", () => forgetRecent(path))
+              ]
+            })}
+            recentFiles={settings.recentFiles}
+            version={versionLabel}
+          />
         ) : null}
 
+        {hasDocument && settings.outlineOpen && (
+          <OutlinePanel
+            activeHeadingId={activeHeadingId}
+            headings={headings}
+            onClose={() => updateSettings({ outlineOpen: false })}
+            onNavigate={(heading) => {
+              if (mode === "source") changeMode("split");
+              setPendingHeadingNavigation({ tabId: activeTab.id, heading });
+            }}
+            overlay={narrow}
+          />
+        )}
 
-        {!emptyState && (settings.viewMode === "split" || settings.viewMode === "source") && (
-          <div className="source-wrap">
-            {!documentState.path && documentState.markdown.length === 0 ? (
-              <div className="draft-callout">
-                <p className="eyebrow">New file</p>
-                <h2>Start with a heading, paste notes, or drop in a Mermaid sketch.</h2>
-              </div>
-            ) : null}
-            <textarea
-              ref={sourceRef}
-              className="source-pane"
-              value={documentState.markdown}
-              placeholder="Markdown source"
-              spellCheck={false}
-              onScroll={onSourceScroll}
-              onPaste={handlePaste}
-              onDragOver={handleDragOver}
-              onDrop={handleDrop}
-              onChange={(event) => {
-                const markdown = event.currentTarget.value;
-                updateActiveDocument((current) => ({
-                  ...current,
-                  markdown,
-                  dirty: true
-                }));
-              }}
+        {showSource && (
+          <SourceEditor
+            activeMatch={mode === "source" ? currentMatch : -1}
+            key={activeTab.id}
+            revision={activeTab.revision}
+            onCaret={setCaret}
+            onChange={(markdown) => updateTab(activeTab.id, (tab) => editTab(tab, markdown))}
+            onDragOver={(event) => {
+              if (!event.dataTransfer.types.includes("Files")) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "copy";
+            }}
+            onDrop={(event) => {
+              const files = Array.from(event.dataTransfer.files);
+              if (files.length === 0) return;
+              event.preventDefault();
+              void attachFiles(files, "drop");
+            }}
+            onPaste={(event) => {
+              const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+              if (images.length === 0) return;
+              event.preventDefault();
+              void attachFiles(images, "paste");
+            }}
+            onScroll={() => {
+              rememberScroll("source", sourceScrollRef.current?.scrollTop ?? 0);
+              onSourceScroll();
+            }}
+            ref={editorRef}
+            scrollerRef={sourceScrollRef}
+            searchQuery={searchQuery}
+            value={activeTab.markdown}
+            wordWrap={settings.wordWrap}
+          />
+        )}
+
+        {showPreview && (
+          <div
+            className="preview-scroll"
+            onScroll={(event) => {
+              rememberScroll("preview", event.currentTarget.scrollTop);
+              onPreviewScroll();
+            }}
+            ref={previewRef}
+          >
+            <Preview
+              {...previewProps}
+              activeMatch={currentMatch}
+              onHeadingActive={setActiveHeadingId}
+              onHeadingNavigationComplete={completeHeadingNavigation}
+              onMatchCount={setPreviewMatches}
+              onMenu={openPreviewMenu}
+              onNotice={showNotice}
+              onOpenLocalLink={(path, heading) => void handleOpenLocalLink(path, heading)}
+              onOpenWikilink={(target, heading) => void handleOpenWikilink(target, heading)}
+              onToggleTask={(line) => void handleToggleTask(line)}
+              scrollToHeading={headingNavigation?.heading}
             />
           </div>
         )}
 
-        {!emptyState && (settings.viewMode === "reader" || settings.viewMode === "split") && (
-          <div className="preview-scroll" ref={previewRef}>
-            <Preview
-              markdown={documentState.markdown}
-              filePath={documentState.path}
-              theme={previewTheme}
-              searchQuery={searchQuery}
-              allowRemoteImages={settings.allowRemoteImages}
-              onToggleTask={handleToggleTask}
-              onOpenWikilink={handleOpenWikilink}
-              scrollToHeading={activeHeadingNavigation?.heading}
-              onHeadingNavigationComplete={completeHeadingNavigation}
-            />
+        {hasDocument && printRequest > 0 && (
+          <div aria-hidden="true" className="print-page" data-theme="light" ref={printRef}>
+            <Preview {...previewProps} searchQuery="" theme="light" />
           </div>
         )}
       </section>
 
-      {settingsOpen ? (
-        <div className="settings-backdrop" role="presentation" onMouseDown={() => setSettingsOpen(false)}>
-          <aside
-            className="settings-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="settings-title"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="settings-header">
-              <div>
-                <p className="eyebrow">Preferences</p>
-                <h2 id="settings-title">Settings</h2>
-              </div>
-              <button className="icon-button" onClick={() => setSettingsOpen(false)} title="Close settings" style={{ border: "0", background: "transparent" }}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="settings-content">
-              <section className="settings-section">
-                <h3>Theme</h3>
-                <div className="theme-grid">
-                {(["system", "light", "dark", "paper", "midnight", "sage", "nordic", "velvet", "crimson"] as const).map((theme) => (
-                  <button
-                    key={theme}
-                    className={settings.theme === theme ? "selected" : ""}
-                    onClick={() => updateSettings({ theme })}
-                  >
-                    <span className={`theme-swatch theme-swatch-${theme}`} />
-                    <span>{themeLabel(theme)}</span>
-                  </button>
-                ))}
-                </div>
-              </section>
-
-              <section className="settings-section">
-              <h3>Editor</h3>
-              <button
-                className="setting-row-toggle"
-                onClick={() => updateSettings({ syncScroll: !settings.syncScroll })}
-              >
-                <div className="toggle-info">
-                  <span className="toggle-label">Sync Scroll</span>
-                  <span className="toggle-sub">Align source and reader panes</span>
-                </div>
-                <div className={`switch-control ${settings.syncScroll ? "active" : ""}`}>
-                  <span className="switch-thumb" />
-                </div>
-              </button>
-
-              <button
-                className="setting-row-toggle"
-                disabled
-                title="Raw HTML remains sanitized in this release"
-                style={{ opacity: 0.65, cursor: "not-allowed" }}
-              >
-                <div className="toggle-info">
-                  <span className="toggle-label">Trusted HTML</span>
-                  <span className="toggle-sub">Enable unsanitized HTML rendering</span>
-                </div>
-                <div className="switch-control">
-                  <span className="switch-thumb" />
-                </div>
-              </button>
-
-              <button
-                className="setting-row-toggle"
-                aria-pressed={settings.allowRemoteImages}
-                onClick={() => updateSettings({ allowRemoteImages: !settings.allowRemoteImages })}
-              >
-                <div className="toggle-info">
-                  <span className="toggle-label">Remote Images</span>
-                  <span className="toggle-sub">Load external images embedded in Markdown</span>
-                </div>
-                <div className={`switch-control ${settings.allowRemoteImages ? "active" : ""}`}>
-                  <span className="switch-thumb" />
-                </div>
-              </button>
-              </section>
-
-              <section className="settings-section app-info">
-              <h3>App Info</h3>
-              <dl>
-                <div>
-                  <dt>Version</dt>
-                  <dd>{appVersionLabel}</dd>
-                </div>
-                <div>
-                  <dt>Renderer</dt>
-                  <dd>React + Tauri</dd>
-                </div>
-                <div>
-                  <dt>Mermaid</dt>
-                  <dd>Strict mode</dd>
-                </div>
-              </dl>
-              </section>
-
-              <section className="settings-section">
-              <h3>Updates</h3>
-              <button
-                className="setting-row-toggle"
-                aria-label="Check for updates"
-                disabled={isCheckingUpdates}
-                onClick={() => void handleCheckForUpdates()}
-              >
-                <div className="toggle-info">
-                  <span className="toggle-label">Check for updates</span>
-                  <span className="toggle-sub">Install the latest signed GitHub release</span>
-                </div>
-                <RefreshCw size={18} />
-              </button>
-              {updateStatus ? <p className="settings-note">{updateStatus}</p> : null}
-              </section>
-            </div>
-          </aside>
-        </div>
+      {hasDocument ? (
+        <StatusBar
+          caret={caret}
+          mode={mode}
+          onToggleSync={() => updateSettings({ syncScroll: !settings.syncScroll })}
+          onToggleWrap={() => updateSettings({ wordWrap: !settings.wordWrap })}
+          onZoomIn={() => changeZoom(1)}
+          onZoomOut={() => changeZoom(-1)}
+          onZoomReset={() => changeZoom(0)}
+          saving={savingTabId === activeTab.id}
+          syncScroll={settings.syncScroll}
+          tab={activeTab}
+          wordWrap={settings.wordWrap}
+          zoom={settings.documentZoom}
+        />
       ) : null}
 
-      {pendingActionLabel ? (
-        <div className="modal-backdrop" role="presentation">
-          <div
-            className="confirm-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="unsaved-changes-title"
-            aria-describedby="unsaved-changes-description"
-          >
-            <h2 id="unsaved-changes-title">Save changes?</h2>
-            <p id="unsaved-changes-description">
-              {pendingActionRef.current?.saveAllTabs
-                ? "Your open tabs have unsaved changes. Save them before you close this window?"
-                : `Your current file has unsaved changes. Save them before you ${pendingActionLabel}?`}
-            </p>
-            <div className="confirm-actions">
-              <button onClick={clearPendingAction}>Cancel</button>
-              <button onClick={() => void runPendingAction()}>Don&apos;t Save</button>
-              <button className="primary" disabled={isResolvingPendingAction} onClick={() => void handleSaveBeforeContinuing()}>
-                {isResolvingPendingAction ? "Saving..." : "Save"}
-              </button>
-            </div>
-          </div>
-        </div>
+      <Toast notice={notice} onDismiss={dismissNotice} />
+      {contextMenu ? <ContextMenu {...contextMenu} key={`${contextMenu.x}:${contextMenu.y}`} onClose={() => setContextMenu(null)} /> : null}
+
+      {preferences ? (
+        <PreferencesDialog
+          onChange={updateSettings}
+          onCheckForUpdates={() => void handleCheckForUpdates()}
+          onClose={() => setPreferences(null)}
+          onInstallUpdate={() => void handleInstallUpdate()}
+          onOpenReleases={() => void openWebPage(RELEASES_URL)}
+          onSectionChange={setPreferences}
+          section={preferences}
+          settings={settings}
+          update={updateState}
+          version={versionLabel}
+        />
+      ) : null}
+      {shortcutsOpen ? <ShortcutsDialog onClose={() => setShortcutsOpen(false)} /> : null}
+      {pendingAction ? (
+        <ConfirmDialog
+          description={pendingAction.description}
+          discardLabel={pendingAction.discardLabel}
+          onCancel={() => setPendingAction(null)}
+          onDiscard={() => void finishPendingAction(false)}
+          onSave={() => void finishPendingAction(true)}
+          saving={isResolvingPendingAction}
+        />
+      ) : null}
+      {overwrite ? (
+        <OverwriteDialog
+          key={overwrite.reason}
+          name={overwrite.name}
+          reason={overwrite.reason}
+          onAnswer={(replace) => {
+            setOverwrite(null);
+            overwrite.resolve(replace);
+          }}
+        />
       ) : null}
     </main>
   );
-}
-
-function themeLabel(theme: ThemePreference) {
-  const labels: Record<ThemePreference, string> = {
-    system: "System",
-    light: "Quartz",
-    dark: "Graphite",
-    paper: "Paper",
-    midnight: "Midnight",
-    sage: "Sage",
-    nordic: "Nordic",
-    velvet: "Velvet",
-    crimson: "Crimson"
-  };
-
-  return labels[theme];
-}
-
-
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
